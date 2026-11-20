@@ -276,7 +276,7 @@ export async function syncOrderToWhatsAppCrm(
   const crmBaseUrl = (
     options.crmUrl ||
     process.env.WHATSAPP_CRM_URL ||
-    "https://whatsapp-crm-qje9.vercel.app"
+    "https://crm.prajnaa.in"
   ).replace(/\/$/, "");
 
   const endpoint = `${crmBaseUrl}/api/crm/orders`;

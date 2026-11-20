@@ -193,24 +193,37 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
   for (const msg of messages) {
     if (!msg.id) continue;
 
-    // Idempotency: Check in-memory feed first
+    // 1. In-memory deduplication check
+    if (globalThis.__dispatchedAutoReplyMsgIds?.has(msg.id)) {
+      console.log(`[WhatsApp Webhook] In-memory lock: Message ${msg.id} already being processed. Skipping duplicate.`);
+      continue;
+    }
+    globalThis.__dispatchedAutoReplyMsgIds?.add(msg.id);
+
+    // 2. Atomic database lock across concurrent instances / serverless processes / Meta retries
+    if (db) {
+      try {
+        const lockRes = await db.collection("crm_auto_reply_locks").updateOne(
+          { _id: msg.id },
+          { $setOnInsert: { msgId: msg.id, createdAt: new Date() } },
+          { upsert: true }
+        );
+        if (lockRes.matchedCount > 0) {
+          console.log(`[WhatsApp Webhook] Atomic DB lock: Message ${msg.id} already processed by another instance. Skipping.`);
+          continue;
+        }
+      } catch (dbLockErr: any) {
+        // E11000 duplicate key error means another concurrent request inserted first
+        console.log(`[WhatsApp Webhook] Atomic DB lock race handled for ${msg.id}. Skipping duplicate.`);
+        continue;
+      }
+    }
+
+    // 3. Check existing messages in DB or disk feed
     const isAlreadyInFeed = (globalThis.__globalWhatsAppFeed || []).some((m: any) => m.id === msg.id);
     if (isAlreadyInFeed) {
       console.log(`[WhatsApp Webhook] Idempotency: Message ${msg.id} already in feed. Skipping.`);
       continue;
-    }
-
-    // Secondary database idempotency check to prevent duplicate processing across serverless instances
-    if (db) {
-      try {
-        const existingDoc = await db.collection("crm_messages").findOne({ id: msg.id });
-        if (existingDoc) {
-          console.log(`[WhatsApp Webhook] Idempotency: Message ${msg.id} already exists in DB. Skipping duplicate processing.`);
-          continue;
-        }
-      } catch (dbCheckErr) {
-        console.warn("[WhatsApp Webhook] Idempotency DB check note:", dbCheckErr);
-      }
     }
 
     console.log(`[WhatsApp Webhook] Inbound from ${msg.fromPhone}: ${msg.text}`);

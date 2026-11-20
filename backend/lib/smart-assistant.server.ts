@@ -230,31 +230,19 @@ export function resetConversationContext(phone: string): void {
  * Resolves the public base URL of the application.
  */
 export function getAppBaseUrl(reqHost?: string): string {
+  // If host is explicitly localhost during local development
   if (reqHost) {
     const cleanHost = reqHost.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
     const isLocal = cleanHost.includes("localhost") || cleanHost.includes("127.0.0.1");
-    if (!isLocal) {
+    if (isLocal && process.env.NODE_ENV !== "production") {
+      return `http://${cleanHost}`;
+    }
+    if (cleanHost === "crm.prajnaa.in" || cleanHost === "market.prajnaa.in") {
       return `https://${cleanHost}`;
     }
   }
-  if (process.env.NEXT_PUBLIC_APP_URL) {
-    const raw = process.env.NEXT_PUBLIC_APP_URL.trim().replace(/\/+$/, "");
-    const isLocal = raw.includes("localhost") || raw.includes("127.0.0.1");
-    if (!isLocal || process.env.NODE_ENV !== "production") {
-      return raw.startsWith("http") ? raw : `https://${raw}`;
-    }
-  }
-  if (reqHost) {
-    const cleanHost = reqHost.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-    return `http://${cleanHost}`;
-  }
-  if (process.env.BETTER_AUTH_URL) {
-    const raw = process.env.BETTER_AUTH_URL.trim().replace(/\/+$/, "");
-    const isLocal = raw.includes("localhost") || raw.includes("127.0.0.1");
-    if (!isLocal || process.env.NODE_ENV !== "production") {
-      return raw.startsWith("http") ? raw : `https://${raw}`;
-    }
-  }
+
+  // Authoritative production brand domain (never send vercel.app links)
   return "https://crm.prajnaa.in";
 }
 
@@ -832,12 +820,15 @@ export function detectCustomerIntent(
     /\b(?:what\s+are\s+your\s+products?|what\s+do\s+you\s+(?:sell|have|offer|make))\b/i,
     /\b(?:what\s+are\s+(?:the\s+)?products?\s+available)\b/i,
     /\b(?:show|send|share|give)\s+(?:me\s+)?(?:your\s+|all\s+)?(?:products?|catalogue|catalog|menu|items?)\b/i,
-    /\b(?:about\s+your\s+products?|product\s+details?|products?\s+available)\b/i,
+    /\b(?:tell\s+me\s+about\s+(?:all\s+|your\s+)?products?|tell\s+me\s+about\s+products?|about\s+your\s+products?|product\s+details?|products?\s+available)\b/i,
+    /\b(?:all\s+products?|tell\s+all\s+products?|browse\s+products?)\b/i,
+    /\b(?:merko|mereko|mujhe|humko|humein|hume|apne)?\s*(?:bhi\s+)?products?\s*(?:ke|ka)\s*(?:baare|bare)\s*(?:mein|me)\s*batao\b/i,
     /\b(?:aapke\s+)?(?:paas\s+)?(?:kya\s+kya|kaun\s+kaun\s+se?)\s+(?:products?|items?|milta\s+hai|bechte\s+ho|hai)\b/i,
     /\b(?:aapke\s+)?products?\s+(?:ke\s+baare\s+mein\s+batao|batao|dikhao|dikha\s+dijiye|list)\b/i,
     /\b(?:kya\s+kya\s+milta\s+hai|kya\s+bechte\s+ho|aapke\s+yahan\s+kya\s+milta\s+hai)\b/i,
-    /\b(?:kya\s+products?\s+hain|products?\s+kya\s+hain)\b/i,
-    /(?:उत्पाद|कैटलॉग|सामान की सूची|क्या क्या उत्पाद|क्या क्या मिलता है|क्या बेचते हैं|उत्पादों की जानकारी)/i,
+    /\b(?:kya\s+products?\s+hain|products?\s+kya\s+hain|saman\s+batao|products?\s+bataiye)\b/i,
+    /\b(?:catalog|catalogue|catlog)\b/i,
+    /(?:उत्पाद|कैटलॉग|सामान की सूची|क्या क्या उत्पाद|क्या क्या मिलता है|क्या बेचते हैं|उत्पादों की जानकारी|प्रोडक्ट बताओ|प्रोडक्ट्स के बारे में बताओ)/i,
   ];
 
   if (cataloguePatterns.some((pattern) => pattern.test(q))) {

@@ -1098,9 +1098,13 @@ export function classifyCustomerIntent(
     /\b(?:catalogue|catalog|menu)\b/i.test(q) ||
     /^\s*products?\s*[?!.]*\s*$/i.test(q) ||
     /\ball\s+products?\b/i.test(q) ||
+    /\b(?:catalog|catalogue|catlog)\b/i.test(q) ||
     /\b(?:all|our|your)?\s*products?\s*(?:list|catalog|catalogue|menu|details?|info|range|collection|variety)\b/i.test(q) ||
     /\b(?:list|details?|info|catalog|catalogue)\s*of\s*(?:all\s*)?products?\b/i.test(q) ||
     /\b(?:tell\s+me|know|hear|learn|read)\s+(?:more\s+)?about\s+(?:all\s+|your\s+|the\s+)?(?:natural\s+|organic\s+|himalayan\s+)?products?\b/i.test(q) ||
+    /\b(?:tell\s+me\s+about\s+(?:all\s+|your\s+)?products?|tell\s+me\s+about\s+products?)\b/i.test(q) ||
+    /\b(?:merko|mereko|mujhe|humko|humein|hume|apne)?\s*(?:bhi\s+)?products?\s*(?:ke|ka)\s*(?:baare|bare)\s*(?:mein|me)\s*batao\b/i.test(q) ||
+    /\bproducts?\s*(?:ke|ka)\s*(?:baare|bare)\s*(?:mein|me)\b/i.test(q) ||
     /\b(?:what|which)\s+(?:natural\s+|organic\s+|himalayan\s+)?(?:products?|items?)\s+(?:do\s+you\s+have|do\s+you\s+sell|are\s+available|do\s+you\s+offer|are\s+there)\b/i.test(q) ||
     /\b(?:what\s+are\s+your\s+products?|what\s+do\s+you\s+(?:sell|have|offer|make))\b/i.test(q) ||
     /\b(?:show|send|share|give)\s+(?:me\s+)?(?:your\s+|all\s+)?(?:products?|catalogue|catalog|menu|items?)\b/i.test(q) ||
@@ -1108,7 +1112,8 @@ export function classifyCustomerIntent(
     /\b(?:aapke\s+)?(?:paas\s+)?(?:kya\s+kya|kaun\s+kaun\s+se?)\s+(?:products?|items?|milta\s+hai|bechte\s+ho|hai)\b/i.test(q) ||
     /\b(?:aapke\s+)?products?\s+(?:ke\s+baare\s+mein\s+batao|batao|dikhao|dikha\s+dijiye|list)\b/i.test(q) ||
     /\b(?:kya\s+kya\s+milta\s+hai|kya\s+bechte\s+ho|aapke\s+yahan\s+kya\s+milta\s+hai)\b/i.test(q) ||
-    /(?:उत्पाद|कैटलॉग|सामान की सूची|क्या क्या उत्पाद|क्या क्या मिलता है|क्या बेचते हैं|उत्पादों की जानकारी)/i.test(q);
+    /\b(?:kya\s+products?\s+hain|products?\s+kya\s+hain|saman\s+batao|products?\s+bataiye)\b/i.test(q) ||
+    /(?:उत्पाद|कैटलॉग|सामान की सूची|क्या क्या उत्पाद|क्या क्या मिलता है|क्या बेचते हैं|उत्पादों की जानकारी|प्रोडक्ट बताओ|प्रोडक्ट्स के बारे में बताओ)/i.test(q);
 
   if (isCatalogueRequest) {
     return makeResult("product_catalogue_enquiries", "catalogue_request", "general_catalogue", "auto_cat_general", 0.98);

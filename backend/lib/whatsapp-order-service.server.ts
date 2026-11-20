@@ -174,110 +174,148 @@ export function extractOrderItemsFromText(
   const q = text.toLowerCase();
   const items: ExtractedOrderItem[] = [];
 
+  // Helper function for exact whole-word or whole-phrase matching
+  const matchesWordOrPhrase = (str: string, phrase: string): boolean => {
+    if (!str || !phrase) return false;
+    if (/[^\u0000-\u007F]/.test(phrase)) {
+      const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const regex = new RegExp(`(?:^|[\\s.,!?])${escaped}(?:$|[\\s.,!?])`, "i");
+      return regex.test(str);
+    }
+    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(`\\b${escaped}\\b`, "i");
+    return regex.test(str);
+  };
+
   // Product synonym dictionary mapping phrases to catalog product keys
   const productMatcher: {
     key: string;
+    targetProductId: string;
     synonyms: string[];
     defaultVariant?: string;
   }[] = [
     {
       key: "chai masala",
+      targetProductId: "chai-masala",
       synonyms: ["chai masala", "kadak chai masala", "tea masala", "चाय मसाला"],
       defaultVariant: "150g Jar",
     },
     {
       key: "garam masala",
+      targetProductId: "garam-masala",
       synonyms: ["garam masala", "house garam masala", "pahari garam masala", "गरम मसाला"],
       defaultVariant: "200g Jar",
     },
     {
       key: "atta",
-      synonyms: ["atta", "aata", "khapli atta", "flour", "wheat", "आटा"],
+      targetProductId: "prod_atta",
+      synonyms: ["atta", "aata", "khapli atta", "khapli aata", "flour", "wheat", "आटा"],
       defaultVariant: "1kg Stone-Ground Pack",
     },
     {
       key: "rice",
-      synonyms: ["rice", "chawal", "red rice", "pahari rice", "चावल"],
+      targetProductId: "prod_rice",
+      synonyms: ["rice", "chawal", "red rice", "pahari rice", "lal chawal", "चावल"],
       defaultVariant: "1kg Mountain Pack",
     },
     {
       key: "mustard oil",
-      synonyms: ["oil", "mustard oil", "sarson ka tel", "tel", "kachi ghani", "सरसों का तेल", "तेल"],
+      targetProductId: "prod_mustard_oil",
+      synonyms: ["mustard oil", "sarson ka tel", "sarson tel", "kachi ghani", "sarson oil", "sarson", "सरसों का तेल", "सरसों तेल"],
       defaultVariant: "1 Litre Bottle",
     },
     {
       key: "almond",
-      synonyms: ["almond", "almonds", "badam", "badaam", "mamra", "बादाम", "मामरा"],
+      targetProductId: "prod_almond",
+      synonyms: ["almond", "almonds", "badam", "badaam", "mamra", "mamra badam", "बादाम", "मामरा"],
       defaultVariant: "500g Pack",
     },
     {
       key: "walnut",
-      synonyms: ["walnut", "walnuts", "akhrot", "akhrot giri", "अखरोट"],
+      targetProductId: "prod_walnut",
+      synonyms: ["walnut", "walnuts", "akhrot", "akhrot giri", "kagzi akhrot", "अखरोट"],
       defaultVariant: "500g Giri (Kernels)",
     },
     {
       key: "honey",
-      synonyms: ["honey", "shehad", "shahad", "madhu", "शहद"],
+      targetProductId: "prod_honey",
+      synonyms: ["honey", "flora honey", "raw honey", "shehad", "shahad", "madhu", "शहद"],
       defaultVariant: "500g Glass Jar",
     },
     {
       key: "shilajit",
-      synonyms: ["shilajit", "silajit", "shilajeet", "resin", "शिलाजीत"],
+      targetProductId: "prod_shilajit",
+      synonyms: ["shilajit", "silajit", "shilajeet", "resin", "shilajit resin", "शिलाजीत"],
       defaultVariant: "20g Pure Resin",
     },
     {
       key: "ghee",
-      synonyms: ["ghee", "badri cow ghee", "bilona ghee", "a2 ghee", "desi ghee", "घी"],
+      targetProductId: "prod_ghee",
+      synonyms: ["ghee", "badri cow ghee", "bilona ghee", "a2 ghee", "desi ghee", "badri ghee", "घी"],
       defaultVariant: "1 Litre Glass Jar",
     },
     {
       key: "saffron",
-      synonyms: ["saffron", "kesar", "zafran", "mongra", "केसर"],
+      targetProductId: "prod_saffron",
+      synonyms: ["saffron", "kesar", "zafran", "mongra", "kashmiri kesar", "केसर"],
       defaultVariant: "1g Authentic Kashmiri Mongra",
     },
     {
       key: "apricot",
-      synonyms: ["apricot", "apricots", "khumani", "khubani", "खुबानी"],
+      targetProductId: "prod_apricot",
+      synonyms: ["apricot", "apricots", "khumani", "khubani", "dry apricot", "खुबानी"],
       defaultVariant: "500g Sun-Dried Red",
     },
     {
       key: "turmeric",
-      synonyms: ["turmeric", "haldi", "lakadong", "हल्दी"],
+      targetProductId: "turmeric-powder",
+      synonyms: ["turmeric", "haldi", "lakadong", "lakadong turmeric", "हल्दी"],
       defaultVariant: "250g Jar",
     },
     {
       key: "salt",
-      synonyms: ["salt", "namak", "sendha", "rock salt", "pink salt", "kala namak", "नमक"],
+      targetProductId: "pink-himalayan-salt",
+      synonyms: ["pink salt", "sendha namak", "rock salt", "kala namak", "black salt", "नमक"],
       defaultVariant: "500g Pouch",
     },
     {
       key: "pickle",
-      synonyms: ["pickle", "achar", "mango pickle", "lemon pickle", "अचार"],
+      targetProductId: "mango-pickle",
+      synonyms: ["pickle", "achar", "mango pickle", "lemon pickle", "aam ka achar", "अचार"],
       defaultVariant: "400g Glass Jar",
     },
     {
       key: "rajma",
-      synonyms: ["rajma", "chitra rajma", "rajmah", "राजमा"],
+      targetProductId: "pahadi-rajma",
+      synonyms: ["rajma", "chitra rajma", "rajmah", "pahadi rajma", "राजमा"],
       defaultVariant: "500g Pack",
     },
     {
       key: "tea",
-      synonyms: ["tea", "chamomile tea", "chai", "चाय"],
+      targetProductId: "chamomile-tea",
+      synonyms: ["chamomile tea", "flower tea", "green tea"],
       defaultVariant: "100g Loose Blossom Tin",
+    },
+    {
+      key: "lavender oil",
+      targetProductId: "kashmir-lavender-oil",
+      synonyms: ["lavender oil", "lavender essential oil", "lavender"],
+      defaultVariant: "15ml Dropper Bottle",
     },
   ];
 
   // Helper to extract quantity immediately preceding or following a matched synonym
   const extractQuantityNear = (synonym: string): number => {
-    // 1. Check patterns like "2 kg atta", "1 packet rice", "2 oil", "2x badam"
-    const prefixRegex = new RegExp(`(?:(\\d+|ek|do|teen|chaar|paanch|one|two|three|four|five)\\s*(?:kg|kilo|pack|packet|bottle|litre|l|jar|g|gm)?\\s*(?:x\\s*)?)${synonym}`, "i");
+    const escaped = synonym.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // 1. Check patterns like "2 kg atta", "1 packet rice", "2 badam", "2x badam"
+    const prefixRegex = new RegExp(`(?:(\\d+|ek|do|teen|chaar|paanch|one|two|three|four|five)\\s*(?:kg|kilo|pack|packet|bottle|litre|l|jar|g|gm)?\\s*(?:x\\s*)?)${escaped}`, "i");
     const prefixMatch = q.match(prefixRegex);
     if (prefixMatch && prefixMatch[1]) {
       return parseQuantityWord(prefixMatch[1]);
     }
 
-    // 2. Check patterns like "atta 2 kg", "rice 1 packet", "oil 2"
-    const suffixRegex = new RegExp(`${synonym}\\s*(?:(\\d+|ek|do|teen|chaar|paanch|one|two|three|four|five)\\s*(?:kg|kilo|pack|packet|bottle|litre|l|jar|g|gm)?)`, "i");
+    // 2. Check patterns like "atta 2 kg", "rice 1 packet", "badam 2"
+    const suffixRegex = new RegExp(`${escaped}\\s*(?:(\\d+|ek|do|teen|chaar|paanch|one|two|three|four|five)\\s*(?:kg|kilo|pack|packet|bottle|litre|l|jar|g|gm)?)`, "i");
     const suffixMatch = q.match(suffixRegex);
     if (suffixMatch && suffixMatch[1]) {
       return parseQuantityWord(suffixMatch[1]);
@@ -291,13 +329,14 @@ export function extractOrderItemsFromText(
 
   for (const itemDef of productMatcher) {
     for (const syn of itemDef.synonyms) {
-      if (q.includes(syn) && !matchedKeys.has(itemDef.key)) {
-        // Find matching product in catalogue
-        const product = catalogue.find((p) => {
-          const pName = p.name.toLowerCase();
-          const pSlug = p.slug.toLowerCase();
-          return itemDef.synonyms.some((s) => pName.includes(s) || pSlug.includes(s));
-        });
+      if (matchesWordOrPhrase(q, syn) && !matchedKeys.has(itemDef.key)) {
+        // Find matching product in catalogue by targetProductId first
+        const product = catalogue.find((p) => p.id === itemDef.targetProductId) ||
+          catalogue.find((p) => {
+            const pName = p.name.toLowerCase();
+            const pSlug = p.slug.toLowerCase();
+            return itemDef.synonyms.some((s) => pName === s || pSlug === s || pName.includes(s));
+          });
 
         if (product) {
           matchedKeys.add(itemDef.key);
@@ -725,17 +764,17 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
     /ORDERED ITEMS/i.test(rawText) ||
     /•\s*Qty:\s*\d+/i.test(rawText);
 
-  // 3. Check for pure price / availability enquiry
-  // e.g. "What is the price of almond?", "Badam kitne ka hai?", "Available hai kya?", "Stock mein hai?"
+  // 3. Check for pure price / availability / catalogue enquiry
+  // e.g. "What is the price of almond?", "Badam kitne ka hai?", "Available hai kya?", "Stock mein hai?", "Tell me about your products"
   const isEnquiryKeyword =
-    /\b(?:price|cost|rate|kitne\s*ka|kitne\s*ki|kya\s*rate|rate\s*kya|daam|available|in\s*stock|stock\s*mein|milega|hai\s*kya)\b/i.test(q) ||
-    /(?:कीमत|दाम|कितने का|उपलब्ध|स्टॉक)/i.test(q);
+    /\b(?:price|cost|rate|kitne\s*ka|kitne\s*ki|kya\s*rate|rate\s*kya|daam|available|in\s*stock|stock\s*mein|milega|hai\s*kya|tell\s+me|about\s+(?:your\s+|all\s+)?products?|products?\s+(?:dikhao|list|details?|batao|kya\s+hain)|catalog|catalogue|catlog|kya\s+kya\s+milta\s+hai|kya\s+bechte\s+ho|batao|bataiye|batayein|jaankari|jankari|bare\s+me|baare\s+mein)\b/i.test(q) ||
+    /(?:कीमत|दाम|कितने का|उपलब्ध|स्टॉक|कैटलॉग|उत्पाद|जानकारी|बताओ|बताइए|क्या मिलता है|बारे में)/i.test(q);
 
   const isExplicitOrderVerb =
-    /\b(?:order\s*karna|order\s*kardo|order\s*kijiye|book\s*karna|book\s*kardo|book\s*my\s*order|bhej\s*dena|bhej\s*do|bhejo|chahiye|lena\s*hai|mangwana\s*hai|pack\s*kardo|note\s*kar\s*lo|saman\s*order|create\s*(?:a\s*)?order|create\s*an?\s*order|new\s*order|neew\s*ordeer|final\s*order|want\s*to\s*order)\b/i.test(q) ||
-    /(?:ऑर्डर करना है|ऑर्डर कर दो|भेज देना|भेज दो|चाहिए|बुक करो|बुक कर दो|मंगाना है)/i.test(q);
+    /\b(?:order\s*karna|order\s*kardo|order\s*kijiye|book\s*karna|book\s*kardo|book\s*my\s*order|bhej\s*dena|bhej\s*do|bhejo|chahiye|lena\s*hai|mangwana\s*hai|pack\s*kardo|note\s*kar\s*lo|saman\s*order|create\s*(?:a\s*)?order|create\s*an?\s*order|new\s*order|neew\s*ordeer|final\s*order|want\s*to\s*order|i\s*want\s*to\s*buy|buy\s+this|purchase|order\s+this)\b/i.test(q) ||
+    /(?:ऑर्डर करना है|ऑर्डर कर दो|भेज देना|भेज दो|चाहिए|बुक करो|बुक कर दो|मंगाना है|खरीदना है)/i.test(q);
 
-  // If it's purely an enquiry with no order verbs, not a catalogue order, and no existing draft -> NOT an order workflow
+  // If it's an enquiry without explicit order verbs, not a catalogue order, and no existing draft -> NOT an order workflow
   if (isEnquiryKeyword && !isExplicitOrderVerb && !isCatalogueOrderMsg && !existingDraft) {
     return { isOrderWorkflow: false };
   }
@@ -863,9 +902,19 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
   }
 
   // =========================================================================
-  // SCENARIO 4: NEW ORDER INTENT DETECTED (Catalogue Order or Freeform Items)
+  // SCENARIO 4: NEW ORDER INTENT DETECTED (Catalogue Order or Freeform Items with Order Intent)
   // =========================================================================
-  if (extractedItems.length > 0 && (isCatalogueOrderMsg || isExplicitOrderVerb || rawText.length < 150 || Boolean(address))) {
+  const hasSpecificQuantity =
+    /\b(?:\d+|ek|do|teen|chaar|paanch|one|two|three|four|five)\s*(?:kg|kilo|pack|packet|bottle|litre|l|jar|g|gm|x|tin|box|dabba)\b/i.test(q) ||
+    /\b(?:kg|kilo|pack|packet|bottle|litre|l|jar|g|gm)\s*(?:\d+|ek|do|teen|chaar|paanch|one|two|three|four|five)\b/i.test(q);
+
+  const hasOrderIntent =
+    isCatalogueOrderMsg ||
+    isExplicitOrderVerb ||
+    Boolean(address) ||
+    (hasSpecificQuantity && !isEnquiryKeyword);
+
+  if (extractedItems.length > 0 && hasOrderIntent && !isEnquiryKeyword) {
     const customerName = parsedCatalogue?.customerName || params.customerName;
     const draft: WhatsAppOrderDraft = {
       phone: p,
