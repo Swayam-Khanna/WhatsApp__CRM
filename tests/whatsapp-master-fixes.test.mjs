@@ -295,6 +295,39 @@ describe("MASTER FIXES TEST SUITE: Storefront Orders, Inbox Orders & Duplicate R
       assert.ok(cancelStep.replyText.includes("cancel"), "Must confirm cancellation");
       assert.equal(await whatsappOrderService.getCustomerOrderDraft(customerPhone), null, "Draft must be cleared");
     });
+
+    it("2.4: Responds smoothly when customer asks 'Kya mera order confirmed ha?' or 'Order confirm karein' without confusing past paid orders", async () => {
+      const rajatPhone = "917018490629";
+      const rajatName = "Rajat Katnoria";
+
+      // Save a confirmed active order for Rajat
+      crmStore.saveStoredOrder({
+        id: "ORD-2026-TEST-CONF",
+        orderNumber: "ORD-2026-TEST-CONF",
+        customerName: rajatName,
+        customerPhone: rajatPhone,
+        items: [{ productName: "Kashmiri Pure Lavender Essential Oil", quantity: 1, price: 850, total: 850 }],
+        amount: 850,
+        status: "Processing",
+        paymentStatus: "paid",
+        deliveryAddress: "Dehradun, Uttarakhand - 248001",
+        createdAt: new Date().toISOString(),
+      });
+
+      // Customer asks: "Kya mera order confirmed ha?"
+      const queryStep = await whatsappOrderService.evaluateWhatsAppOrderWorkflow({
+        customerPhone: rajatPhone,
+        customerText: "Kya mera order confirmed ha?",
+        customerName: rajatName,
+        messageId: `wamid.status_query_${Date.now()}`,
+      });
+
+      assert.equal(queryStep.isOrderWorkflow, true);
+      assert.equal(queryStep.orderCreated, false);
+      assert.ok(queryStep.replyText.includes("ORD-2026-TEST-CONF"), "Must confirm active order ID");
+      assert.ok(queryStep.replyText.includes("Lavender"), "Must reference product");
+      assert.ok(queryStep.replyText.includes("Paid"), "Must reflect paid payment status");
+    });
   });
 
   // =========================================================================

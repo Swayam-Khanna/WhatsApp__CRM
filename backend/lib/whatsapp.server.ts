@@ -36,7 +36,7 @@ export interface InboundWhatsAppMessage {
  */
 export function getWhatsAppIntegrationStatus() {
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
-  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "1370000716197872";
+  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "1395630476965721";
   const businessPhone = process.env.WHATSAPP_BUSINESS_PHONE || process.env.ADMIN_WHATSAPP_NUMBER || "918091265690";
 
   const isConfigured = Boolean(token && phoneId);
@@ -119,7 +119,7 @@ export async function sendWhatsAppTextMessage(params: {
   const cleanTo = params.to.replace(/\D/g, "");
   const formattedTo = cleanTo.length === 10 ? `91${cleanTo}` : cleanTo;
 
-  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "1370000716197872";
+  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "1395630476965721";
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
   const whatsappUrl = `https://wa.me/${formattedTo}?text=${encodeURIComponent(params.text || "")}`;
 
@@ -144,7 +144,7 @@ export async function sendWhatsAppTextMessage(params: {
       }
 
       const controller = new AbortController();
-      const fetchTimer = setTimeout(() => controller.abort(), 3000);
+      const fetchTimer = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
         method: "POST",
         headers: {
@@ -288,7 +288,7 @@ export async function sendWhatsAppMediaMessage(params: {
       };
 
       const controller = new AbortController();
-      const fetchTimer = setTimeout(() => controller.abort(), 3000);
+      const fetchTimer = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
         method: "POST",
         headers: {

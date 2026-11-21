@@ -877,6 +877,50 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
   }
 
   // =========================================================================
+  // SCENARIO 1B: NO PENDING DRAFT + CUSTOMER ASKS "Order confirm karein" / "Kya mera order confirmed ha?"
+  // =========================================================================
+  if (!existingDraft && (isConfirmation || /\b(?:order\s*confirm|kya\s*mera\s*order|confirm\s*hai|confirm\s*hua|mera\s*order\s*confirm|is\s*my\s*order\s*confirmed|order\s*book\s*ho\s*gaya)\b/i.test(q))) {
+    const stored = getStoredOrders().filter((o: any) => {
+      const ph = (o.customerPhone || "").replace(/\D/g, "");
+      return ph.endsWith(p) || p.endsWith(ph.slice(-10));
+    });
+    if (stored.length > 0) {
+      stored.sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      const latestOrder = stored[0];
+      const isCompleted =
+        (latestOrder.status || latestOrder.orderStatus || "").toLowerCase() === "delivered" ||
+        (latestOrder.status || latestOrder.orderStatus || "").toLowerCase() === "completed";
+
+      if (!isCompleted) {
+        const itemsListText = (latestOrder.items || [])
+          .map((it: any, idx: number) => `${idx + 1}. ${it.name || it.productName} - ${it.quantity || it.qty || 1} - ₹${(it.total || it.price * (it.quantity || 1)).toLocaleString("en-IN")}`)
+          .join("\n");
+        return {
+          isOrderWorkflow: true,
+          orderCreated: false,
+          replyText:
+            `Namaste ${params.customerName || latestOrder.customerName || "Customer"} ji! 🙏\n\n` +
+            `Aapka order *#${String(latestOrder.orderNumber || latestOrder.id).replace("#", "")}* already successfully confirm ho chuka hai aur Solan farm se process ho raha hai! 🌿\n\n` +
+            `*Order Details:*\n${itemsListText}\n\n` +
+            `*Total Amount:* ₹${(latestOrder.amount || (latestOrder.totalPaise ? latestOrder.totalPaise / 100 : 0)).toLocaleString("en-IN")}\n` +
+            `*Payment Status:* ${(latestOrder.paymentStatus || "pending").toLowerCase() === "paid" ? "Paid" : "Pending"}\n` +
+            `*Delivery Address:* ${latestOrder.deliveryAddress || "Dehradun"}\n\n` +
+            `Hamaari team ise pack karke jald dispatch update share karegi. Dhanyavaad! ❤️`,
+        };
+      } else {
+        return {
+          isOrderWorkflow: true,
+          orderCreated: false,
+          replyText:
+            `Namaste ${params.customerName || latestOrder.customerName || "Customer"} ji! 🙏\n\n` +
+            `Aapka pichhla order *#${String(latestOrder.orderNumber || latestOrder.id).replace("#", "")}* already deliver ho chuka hai aur payment clear hai. 🌿\n\n` +
+            `Naya order book karne ke liye kripya product name aur quantity bataiye (jaise: "2 Flora Honey" ya "1kg Almonds"), ya hamara live catalogue dekhein: https://crm.prajnaa.in/catalogue`,
+        };
+      }
+    }
+  }
+
+  // =========================================================================
   // SCENARIO 2: EXISTING DRAFT + QUANTITY / ITEM UPDATE
   // =========================================================================
   if (existingDraft && extractedItems.length > 0 && !isCatalogueOrderMsg) {

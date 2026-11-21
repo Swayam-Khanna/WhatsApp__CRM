@@ -830,13 +830,13 @@ export function classifyCustomerIntent(
   // =========================================================================
   if (
     entities.orderNumber ||
-    /\b(?:where\s*is\s*my\s*order|order\s*status|track\s*my\s*order|track\s*order|order\s*tracking|tracking\s*number|consignment|order\s*kahan|mera\s*order|parcel\s*kahan|kahan\s*tak\s*pahuncha|kahan\s*pahuncha|kahan\s*hai\s*mera\s*order)\b/i.test(q) ||
-    /(?:ऑर्डर स्टेटस|मेरा ऑर्डर कहाँ|ट्रैकिंग|पार्सल कहाँ|कहाँ पहुँचा)/i.test(q)
+    /\b(?:where\s*is\s*my\s*order|order\s*status|track\s*my\s*order|track\s*order|order\s*tracking|tracking\s*number|consignment|order\s*kahan|mera\s*order|parcel\s*kahan|kahan\s*tak\s*pahuncha|kahan\s*pahuncha|kahan\s*hai\s*mera\s*order|kya\s*mera\s*order|order\s*confirm|order\s*confirmed|confirm\s*hai|confirm\s*hua|mera\s*order\s*confirm|is\s*my\s*order\s*confirmed|order\s*book\s*ho\s*gaya|order\s*details)\b/i.test(q) ||
+    /(?:ऑर्डर स्टेटस|मेरा ऑर्डर कहाँ|ट्रैकिंग|पार्सल कहाँ|कहाँ पहुँचा|ऑर्डर कन्फर्म|क्या मेरा ऑर्डर|ऑर्डर बुक हुआ|ऑर्डर डिटेल्स)/i.test(q)
   ) {
     if (entities.orderNumber) {
       return makeResult("order_status_tracking", "order_status", "in_transit", "auto_status_in_transit", 0.98);
     }
-    return makeResult("order_status_tracking", "order_status", "ask_order_number", "auto_status_ask_number", 0.96);
+    return makeResult("order_status_tracking", "order_status", "status_check", "auto_status_confirmed", 0.96);
   }
 
   // =========================================================================

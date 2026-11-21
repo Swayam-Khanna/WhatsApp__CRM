@@ -5,12 +5,13 @@ import { eq, desc, or, ilike } from "drizzle-orm";
 import { allProducts as staticCatalog } from "../../frontend/lib/mock/products.ts";
 import { getDatabase } from "../../lib/mongodb.ts";
 import { getAuthoritativeCrmProducts } from "./product-registry.ts";
+import { getStoredOrders } from "./crm-store.server.ts";
 import {
   normalizeCustomerMessage,
   detectMessageLanguage,
   extractEntities,
   classifyCustomerIntent,
-  ExtractedEntities,
+  type ExtractedEntities,
 } from "./message-understanding.server.ts";
 import {
   AUTOMATED_TEMPLATES,
@@ -532,7 +533,19 @@ export async function getCustomerLatestOrder(phone: string): Promise<any | null>
   const cleanPhone = extractCleanPhone(phone);
   if (!cleanPhone) return null;
 
-  // 1. PostgreSQL crmOrders table (when configured)
+  // 1. Fast in-memory & disk-backed persistent store lookup (Zero latency, guarantees instant find)
+  try {
+    const stored = getStoredOrders().filter((o: any) => {
+      const p = (o.customerPhone || "").replace(/\D/g, "");
+      return p.endsWith(cleanPhone) || cleanPhone.endsWith(p.slice(-10));
+    });
+    if (stored.length > 0) {
+      stored.sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      return stored[0];
+    }
+  } catch {}
+
+  // 2. PostgreSQL crmOrders table (when configured)
   if (isPostgresConfigured) {
     try {
       const orders = await withTimeout(
@@ -552,7 +565,7 @@ export async function getCustomerLatestOrder(phone: string): Promise<any | null>
     } catch {}
   }
 
-  // 2. MongoDB Atlas fallback
+  // 3. MongoDB Atlas fallback
   try {
     const mongoDb = await withTimeout(getDatabase(), 1000, null);
     if (mongoDb) {
@@ -1123,14 +1136,24 @@ export async function processSmartCustomerReply(params: {
 
   // Safeguard 1: Human Agent Takeover active check
   if (isHumanAgentActive(cleanPhone) || context.handoffActive) {
-    return {
-      replyText: "",
-      intent: "human_handoff",
-      shouldSend: false,
-      handoffRequired: true,
-      updatedCustomerName,
-      detectedLanguage,
-    };
+    const isOrderEnquiry =
+      /\b(?:order|status|confirm|track|parcel|kahan|kya|kab|pahuncha)\b/i.test(normalizedText) ||
+      /(?:ऑर्डर|कन्फर्म|स्टेटस|ट्रैकिंग|पार्सल)/i.test(normalizedText);
+
+    if (!isOrderEnquiry) {
+      return {
+        replyText: "",
+        intent: "human_handoff",
+        shouldSend: false,
+        handoffRequired: true,
+        updatedCustomerName,
+        detectedLanguage,
+      };
+    } else {
+      // Release takeover on order tracking / status questions so customer gets instant automated answers
+      globalThis.__crmHumanTakeoverSessions?.delete(cleanPhone);
+      updateConversationContext(cleanPhone, { handoffActive: false });
+    }
   }
 
   // Fetch live catalogue from database / registry
@@ -1174,19 +1197,21 @@ export async function processSmartCustomerReply(params: {
 
   // Specific dynamic sub-routing based on verified order state
   if (classification.intent === "order_status") {
-    if (latestOrder && latestOrder.orderNumber) {
-      const rawStatus = (latestOrder.status || "Processing").toLowerCase();
+    if (latestOrder && (latestOrder.orderNumber || latestOrder.id)) {
+      const rawStatus = (latestOrder.status || latestOrder.orderStatus || "Processing").toLowerCase();
       const stage = (latestOrder.shippingStage || latestOrder.stage || "").toLowerCase();
       const loc = latestOrder.currentLocation || latestOrder.transitLocation || latestOrder.location || "";
 
-      if (stage === "delivering_tomorrow" || rawStatus === "delivering_tomorrow" || rawStatus.includes("tomorrow")) {
+      if (rawStatus === "delivered" || rawStatus === "completed") {
+        selectedTemplateId = "auto_status_delivered";
+      } else if (stage === "delivering_tomorrow" || rawStatus === "delivering_tomorrow" || rawStatus.includes("tomorrow")) {
         selectedTemplateId = "auto_status_delivering_tomorrow";
       } else if (loc || stage === "in_transit" || rawStatus === "in_transit" || rawStatus === "in transit") {
         selectedTemplateId = "auto_status_in_transit";
       } else if (rawStatus === "shipped" || rawStatus === "dispatched" || latestOrder.consignmentNumber) {
         selectedTemplateId = "auto_status_dispatched";
       } else {
-        selectedTemplateId = "auto_status_packing";
+        selectedTemplateId = "auto_status_confirmed";
       }
     } else {
       selectedTemplateId = "auto_status_ask_number";

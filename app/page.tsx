@@ -1875,41 +1875,19 @@ export default function PrajnaaMasterCrmApp() {
                   paymentMethod: ord.paymentMethod === "whatsapp" ? "WhatsApp Order & Direct Payment" : (ord.paymentMethod?.toUpperCase() || "COD"),
                 };
 
-                // CRITICAL: Ensure customer's messagesMap ALWAYS gets the order message thread
-                setMessagesMap((prevMsgs) => {
-                  const existingList = prevMsgs[targetCustId] || [];
-                  const orderNumTag = `#${ord.orderNumber || ord.id}`;
-                  const alreadyHasOrderMsg = existingList.some((m) => m.text?.includes(orderNumTag));
-                  if (alreadyHasOrderMsg) return prevMsgs;
-
-                  // Store/Business sends the FIRST message with complete order details fetched from Prajnaa portal
-                  const businessFirstMessage = `Namaste ${ord.customerName || "ji"}! 🙏 Prajnaa Market se connect karne ke liye dhanyawad.\n\nAapne hamare Prajnaa portal se yeh saman order kiya hai:\n\n📦 *Order ID:* ${orderNumTag}\n🌾 *Saman / Items:* ${itemsSummary}\n💰 *Total Amount:* ₹${orderTotal.toLocaleString("en-IN")}\n📍 *Delivery Address:* ${snap.line1 || snap.addressLine1 || "Dehradun"}, ${snap.city || "Dehradun"} - ${snap.postalCode || "248001"}\n🚚 *Shipping Mode:* Standard Shipping (2-3 din me dispatch)\n\nHum aapka order organic farms se pack kar rahe hain. Kisi bhi jaankari ya payment confirmation ke liye aap yahan reply kar sakte hain! 🌿`;
-
-                  const newMessages: Message[] = [
-                    {
-                      id: `msg_order_${ord.orderNumber || ord.id}`,
-                      sender: "business",
-                      text: businessFirstMessage,
-                      time: "Just now",
-                      status: "delivered",
-                    },
-                  ];
-
-                  return {
-                    ...prevMsgs,
-                    [targetCustId]: [...existingList, ...newMessages],
-                  };
-                });
-
                 let updatedCustomer: Customer;
                 if (existingIdx >= 0) {
                   const existing = prevCusts[existingIdx];
+                  // Ensure latestOrder is only replaced if this order is newer
+                  const isNewer = !existing.latestOrder || !existing.latestOrder.date ||
+                    new Date(ord.createdAt || 0).getTime() >= new Date(existing.latestOrder.date || 0).getTime();
+
                   updatedCustomer = {
                     ...existing,
-                    latestOrder: formattedOrder,
+                    latestOrder: isNewer ? formattedOrder : existing.latestOrder,
                     unreadCount: isNewToSession ? (existing.unreadCount || 0) + 1 : existing.unreadCount,
                     lastMessageTime: isNewToSession ? "Just now" : existing.lastMessageTime,
-                    lastMessageText: `📦 Order #${ord.orderNumber || ord.id} confirmation sent to customer`,
+                    lastMessageText: isNewToSession ? `📦 Order #${ord.orderNumber || ord.id} received` : existing.lastMessageText,
                   };
                 } else {
                   updatedCustomer = {
@@ -3805,23 +3783,6 @@ export default function PrajnaaMasterCrmApp() {
       const discountLine = totalDiscount > 0 ? `\n🏷️ *Discount Given:* -₹${totalDiscount.toLocaleString("en-IN")}` : "";
       const deliveryLine = `\n🚚 *Delivery Charges:* ₹${shipping.toLocaleString("en-IN")}`;
 
-      const firstMsgText = `Namaste ${newOrderCustomerName.trim()}! 🙏 Prajnaa Market se connect karne ke liye dhanyawad.\n\nAapne hamare Prajnaa portal se yeh saman order kiya hai:\n\n📦 *Order ID:* ${fullOrderNum}\n🌾 *Produce Items:*\n• ${itemsBreakdown}\n\n💵 *Produce Subtotal:* ₹${subtotal.toLocaleString("en-IN")}${discountLine}${deliveryLine}\n💰 *Total Amount Payable:* ₹${total.toLocaleString("en-IN")}\n📍 *Delivery Address:* ${newOrderAddress || "Civil Lines"}, ${newOrderCity || "Dehradun"} - ${newOrderPincode || "248001"}\n🚚 *Shipping Mode:* Standard Shipping (2-3 din me dispatch)\n\nHum aapka order organic farms se pack kar rahe hain. Kisi bhi jaankari ya payment confirmation ke liye aap yahan reply kar sakte hain! 🌿`;
-
-      setMessagesMap((prev) => {
-        const existing = prev[targetCustId] || [];
-        const newMsg: Message = {
-          id: `msg_order_${orderNum}`,
-          sender: "business",
-          text: firstMsgText,
-          time: formattedTime,
-          status: "delivered",
-        };
-        return {
-          ...prev,
-          [targetCustId]: [...existing, newMsg],
-        };
-      });
-
       // 4. Save to localStorage
       try {
         const saved = localStorage.getItem("prajnaa_crm_orders");
@@ -4369,13 +4330,16 @@ export default function PrajnaaMasterCrmApp() {
       (n) => !n.read && !readNotifIds.has(n.id) && !readNotifIds.has(n.orderNumber)
     );
 
-    // 2. Orders created from WhatsApp Inbox in unifiedOrders
+    // 2. Orders created from WhatsApp Inbox in unifiedOrders (excluding completed & paid past orders)
     const orderNotifs = unifiedOrders.filter((o) => {
       const isWhatsApp =
         String((o as any).source || (o as any).channel || "").toLowerCase().includes("whatsapp") ||
         (o as any).channel === "whatsapp_inbox";
+      const isCompletedAndPaid =
+        (String(o.orderStatus || "").toLowerCase() === "delivered" || String(o.orderStatus || "").toLowerCase() === "completed") &&
+        String(o.paymentStatus || "").toLowerCase() === "paid";
       const num = String(o.orderNumber || o.id || "").replace("#", "");
-      return isWhatsApp && !readNotifIds.has(num) && !readNotifIds.has(`#${num}`);
+      return isWhatsApp && !isCompletedAndPaid && !readNotifIds.has(num) && !readNotifIds.has(`#${num}`);
     });
 
     const notifMap = new Map<string, any>();
