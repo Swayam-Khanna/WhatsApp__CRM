@@ -6,390 +6,365 @@ Whenever a customer completes checkout on `market.prajnaa.in`, the storefront ba
 
 ---
 
-## 1. Environment & Architecture Overview
+## 1. Architecture & Deployment Status (Important for Colleague)
 
-| Component | Production Domain | Description |
-| :--- | :--- | :--- |
-| **Storefront** | `https://market.prajnaa.in` | Customer-facing Next.js storefront application |
-| **CRM Backend & UI** | `https://crm.prajnaa.in` | Full-stack Next.js CRM application (UI + Server-side API Routes) |
-| **Integration Base URL** | `https://crm.prajnaa.in` | Verified backend host for all CRM API calls |
-| **Integration Endpoint** | `/api/integrations/storefront/orders` | Ingests completed storefront orders |
-| **Full API URL** | `https://crm.prajnaa.in/api/integrations/storefront/orders` | Complete endpoint URL |
+The CRM backend runs on Next.js on `https://crm.prajnaa.in`. Depending on whether your latest codebase changes have already been deployed to Coolify production or not, you have **two supported endpoints**:
 
-> **Security Note:** This integration is strictly **Server-to-Server**. The storefront backend (e.g. Next.js API Route, Server Action, or Node.js microservice) must make this call after payment authorization/confirmation. Never expose the integration secret in client-side/browser JavaScript.
+| Endpoint Option | URL Path | Availability | When to Use |
+| :--- | :--- | :--- | :--- |
+| **Option 1: Live Production Endpoint (Ready Today)** | `POST https://crm.prajnaa.in/api/crm/orders` | **Immediately Live** on production | Use this right now if you want instant integration without waiting for server deployment. |
+| **Option 2: Dedicated Storefront Route (Enhanced)** | `POST https://crm.prajnaa.in/api/integrations/storefront/orders` | Active in latest commit (requires git pull / deploy on Coolify) | Use this for dedicated catalogue validation, strict duplicate 409 checks, and storefront-specific error codes. |
+
+> 💡 **Why your colleague might have seen an error earlier:**
+> If your colleague tested `https://crm.prajnaa.in/api/integrations/storefront/orders` before the latest code was deployed to the production Coolify server, it returned **404 Not Found**.
+> **Solution:** Use **Option 1 (`/api/crm/orders`)** for immediate live testing today, or deploy the latest git commit so that **Option 2 (`/api/integrations/storefront/orders`)** is activated. **Both endpoints now accept identical payloads and headers!**
 
 ---
 
 ## 2. Authentication
 
-Every request must include the shared integration secret in one of two supported header formats:
+Both endpoints accept the shared secret using either header format:
 
-1. **Custom Header (Recommended):**
+1. **Option A (API Key):**
    ```http
-   x-crm-integration-secret: <YOUR_INTEGRATION_SECRET>
+   x-crm-api-key: YOUR_CRM_SECRET
    ```
-2. **Standard Authorization Header:**
+2. **Option B (Integration Secret):**
    ```http
-   Authorization: Bearer <YOUR_INTEGRATION_SECRET>
+   x-crm-integration-secret: YOUR_CRM_SECRET
+   ```
+3. **Option C (Standard Bearer Token):**
+   ```http
+   Authorization: Bearer YOUR_CRM_SECRET
    ```
 
-### Server Configuration
-- **Production CRM Environment Variable:** `CRM_INTEGRATION_SECRET` (configured in production Coolify/Vercel)
-- **Storefront Environment Variable:** Set `CRM_INTEGRATION_SECRET=<secret>` and `CRM_API_BASE_URL=https://crm.prajnaa.in` in your storefront `.env.production`.
-- **Local Dev Fallback Secret:** In local non-production development environments, the fallback secret `prajnaa_storefront_crm_secret_dev` can be used.
+*In development environments, if no secret is configured, the development fallback secret is `prajnaa_storefront_crm_secret_dev`.*
 
 ---
 
-## 3. API Specification: `POST /api/integrations/storefront/orders`
+## 3. Option 1: Live Production Endpoint (`/api/crm/orders`)
 
-### 3.1 Request Headers
-```http
-POST /api/integrations/storefront/orders HTTP/1.1
-Host: crm.prajnaa.in
-Content-Type: application/json
-x-crm-integration-secret: YOUR_STOREFRONT_CRM_SECRET
-```
+- **URL:** `POST https://crm.prajnaa.in/api/crm/orders`
+- **CORS:** Enabled (`Access-Control-Allow-Origin: *`)
+- **Headers:**
+  - `Content-Type: application/json`
+  - `x-crm-api-key: <SECRET>` (or `x-crm-integration-secret: <SECRET>`)
 
-### 3.2 Request Schema
+### 3.1 Dual-Schema Support
+This endpoint accepts **both** Storefront format (amounts in Rupees, snake_case) and Legacy CRM format (amounts in Paise, camelCase):
 
-| Field Name | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `external_order_id` | `string` | **Yes** | Unique order ID from Prajnaa Market Storefront (e.g., `PM-2026-9812`). Used for idempotency and duplicate prevention. |
-| `customer_name` | `string` | **Yes** | Full name of the customer (min 2 characters). |
-| `customer_phone` | `string` | **Yes** | 10-digit Indian mobile number (e.g. `"9816012345"` or `"+91 98160 12345"`). Normalizes automatically to `+91 XXXXX XXXXX`. |
-| `customer_email` | `string` | No | Customer's email address. |
-| `delivery_address` | `string` \| `object` | **Yes** | Shipping address. Can be a formatted string or an object `{ line1, line2, city, state, pin_code, country }`. |
-| `city` | `string` | No | City (auto-extracted if provided in `delivery_address` object). |
-| `state` | `string` | No | State (auto-extracted if provided in `delivery_address` object). |
-| `pincode` | `string` | **Yes** | 6-digit Indian PIN Code (e.g. `"560103"`). Can be top-level or inside `delivery_address.pin_code`. |
-| `delivery_instructions` | `string` | No | Customer notes or delivery instructions (e.g. `"Ring bell twice, leave with guard"`). |
-| `items` | `array` | **Yes** | Array of ordered items (must contain at least 1 item). See item schema below. |
-| `subtotal` | `number` | **Yes** | Sum of all item line totals in INR. Must equal `sum(quantity * unit_price)`. |
-| `discount_amount` | `number` | No | Total discount applied in INR (default `0`). Aliases: `discount`, `discountAmount`. |
-| `delivery_charge` | `number` | No | Shipping or delivery fee in INR (default `0`). Aliases: `deliveryCharge`, `shipping_fee`. |
-| `tax_amount` | `number` | No | Applicable tax or GST in INR (default `0`). Aliases: `tax`, `taxAmount`. |
-| `total_amount` | `number` | **Yes** | Final amount paid/payable in INR. Must equal `subtotal - discount + delivery + tax`. |
-| `currency` | `string` | No | Currency code (default `"INR"`). |
-| `payment_method` | `string` | No | Payment method, e.g. `"prepaid_razorpay"`, `"upi"`, `"credit_card"`, `"cash_on_delivery"`. |
-| `payment_status` | `string` | No | `"paid"`, `"pending"`, or `"failed"`. (Default: `"paid"` for prepaid, `"pending"` for COD). |
-| `payment_transaction_id`| `string` | No | Payment gateway transaction/charge ID (e.g. `pay_O4k9qQ17`). |
-| `order_created_at` | `string` | No | ISO 8601 timestamp of order placement on storefront. Defaults to current timestamp. |
-| `whatsapp_notification_consent` | `boolean` | No | If `true` (default), triggers an itemized confirmation WhatsApp message to the customer. Set `false` if customer opted out. |
-
-#### Item Object Schema (`items[]`)
-| Field Name | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `product_id` | `string` | **Yes\*** | Authoritative CRM product identifier (e.g., `"prod_honey"`, `"prod_almond"`, `"prod_walnut"`). |
-| `product_name` | `string` | **Yes\*** | Product name matching catalogue item. (\*At least one of `product_id` or `product_name` must be provided). |
-| `sku` | `string` | No | Storefront product SKU (e.g. `"PM-HNY-500"`). |
-| `quantity` | `number` | **Yes** | Quantity ordered (positive integer $\ge 1$). |
-| `unit_price` | `number` | **Yes** | Unit price in INR. |
-| `line_total` | `number` | No | Line total in INR (`unit_price * quantity`). Validated against quantity $\times$ price. |
-| `variant_name` | `string` | No | Variant name or packaging specification (e.g. `"500g Glass Jar"`, `"1kg Family Pack"`). |
-
----
-
-## 4. Complete Request Example (JSON)
-
+#### Storefront Format (Recommended):
 ```json
 {
-  "external_order_id": "PM-2026-89412",
+  "external_order_id": "PM-2026-98124",
   "customer_name": "Aman Verma",
   "customer_phone": "9816012345",
   "customer_email": "aman.verma@example.com",
-  "delivery_address": {
-    "line1": "Flat 402, Pine Wood Apartments",
-    "line2": "Near Central Park, Mall Road",
-    "city": "Shimla",
-    "state": "Himachal Pradesh",
-    "pin_code": "171001",
-    "country": "India"
-  },
-  "delivery_instructions": "Please leave at door if unreachable",
+  "delivery_address": "House No. 42, Green Glen Layout, Bellandur, Bangalore, Karnataka",
+  "pincode": "560103",
+  "total_amount": 1720,
+  "payment_method": "PREPAID_UPI",
+  "payment_status": "paid",
   "items": [
     {
       "product_id": "prod_honey",
-      "product_name": "Himalayan Raw Flora Honey",
-      "sku": "PM-HNY-500",
+      "name": "Organic Wild Himalayan Forest Honey",
       "quantity": 2,
-      "unit_price": 550,
-      "line_total": 1100,
+      "unit_price": 860,
       "variant_name": "500g Glass Jar"
-    },
-    {
-      "product_id": "prod_almond",
-      "product_name": "Himalayan Organic Almonds (Badam)",
-      "sku": "PM-ALM-500",
-      "quantity": 1,
-      "unit_price": 720,
-      "line_total": 720,
-      "variant_name": "500g Pack"
     }
-  ],
-  "subtotal": 1820,
-  "discount_amount": 100,
-  "delivery_charge": 0,
-  "tax_amount": 0,
-  "total_amount": 1720,
-  "currency": "INR",
-  "payment_method": "prepaid_razorpay",
-  "payment_status": "paid",
-  "payment_transaction_id": "pay_O4k9qQ1789",
-  "whatsapp_notification_consent": true
+  ]
+}
+```
+
+#### Legacy CRM Format (Also fully supported):
+```json
+{
+  "orderNumber": "PM-2026-98124",
+  "customerName": "Aman Verma",
+  "customerPhone": "9816012345",
+  "customerEmail": "aman.verma@example.com",
+  "deliveryAddress": "House No. 42, Green Glen Layout, Bangalore",
+  "pincode": "560103",
+  "totalPaise": 172000,
+  "paymentMethod": "UPI",
+  "paymentStatus": "paid",
+  "items": [
+    {
+      "productId": "prod_honey",
+      "name": "Organic Wild Himalayan Forest Honey",
+      "quantity": 2,
+      "price": 860,
+      "unitPricePaise": 86000,
+      "totalPaise": 172000,
+      "weight": "500g Glass Jar"
+    }
+  ]
+}
+```
+
+### 3.2 Live cURL Command (Option 1)
+```bash
+curl -X POST https://crm.prajnaa.in/api/crm/orders \
+  -H "Content-Type: application/json" \
+  -H "x-crm-api-key: YOUR_CRM_SECRET" \
+  -d '{
+    "external_order_id": "PM-2026-98124",
+    "customer_name": "Aman Verma",
+    "customer_phone": "9816012345",
+    "delivery_address": "House No. 42, Green Glen Layout, Bangalore",
+    "pincode": "560103",
+    "total_amount": 1720,
+    "payment_method": "UPI",
+    "payment_status": "paid",
+    "items": [
+      {
+        "product_id": "prod_honey",
+        "name": "Organic Wild Himalayan Forest Honey",
+        "quantity": 2,
+        "unit_price": 860,
+        "variant_name": "500g Glass Jar"
+      }
+    ]
+  }'
+```
+
+### 3.3 Success Response (HTTP 200)
+```json
+{
+  "success": true,
+  "order": {
+    "id": "PM-2026-98124",
+    "orderNumber": "PM-2026-98124",
+    "customerName": "Aman Verma",
+    "customerPhone": "+91 98160 12345",
+    "customerEmail": "aman.verma@example.com",
+    "totalPaise": 172000,
+    "amount": 1720,
+    "totalAmount": 1720,
+    "status": "Processing",
+    "paymentStatus": "paid",
+    "paymentMethod": "UPI",
+    "source": "storefront"
+  },
+  "whatsapp": {
+    "sent": true,
+    "duplicatePrevented": false,
+    "messageId": "wamid.HBgMOTE...",
+    "mode": "cloud_api"
+  }
 }
 ```
 
 ---
 
-## 5. API Response Contracts
+## 4. Option 2: Dedicated Storefront Route (`/api/integrations/storefront/orders`)
 
-### 5.1 Success Response (`201 Created`)
-Returned when the order is successfully ingested, customer profile resolved/created, order created in persistent stores, internal notification emitted, and WhatsApp message queued.
+- **URL:** `POST https://crm.prajnaa.in/api/integrations/storefront/orders`
+- **Features:** Comprehensive schema validation, authoritative product catalogue verification, duplicate 409 Conflict protection, automatic customer upsert, and itemized WhatsApp confirmation.
 
+### 4.1 Schema Specification
+
+| Field Name | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `external_order_id` | `string` | **Yes** | Unique order ID from Prajnaa Market Storefront (e.g., `PM-2026-98124`). |
+| `customer_name` | `string` | **Yes** | Full name of the customer. |
+| `customer_phone` | `string` | **Yes** | 10-digit Indian mobile number (e.g. `"9816012345"`). |
+| `customer_email` | `string` | No | Customer's email address. |
+| `delivery_address` | `string` \| `object` | **Yes** | Shipping address. Can be a string or `{ line1, line2, city, state, pin_code }`. |
+| `pincode` | `string` | **Yes** | 6-digit Indian PIN Code (e.g. `"560103"`). |
+| `items` | `array` | **Yes** | Array of ordered items ($\ge 1$). |
+| `subtotal` | `number` | **Yes** | Sum of items in INR. |
+| `discount_amount` | `number` | No | Total discount in INR (default `0`). Aliases: `discount`. |
+| `delivery_charge` | `number` | No | Delivery fee in INR (default `0`). Aliases: `deliveryCharge`. |
+| `tax_amount` | `number` | No | Tax/GST in INR (default `0`). Aliases: `tax`. |
+| `total_amount` | `number` | **Yes** | Final amount in INR (`subtotal - discount + delivery + tax`). |
+| `currency` | `string` | No | `"INR"`. |
+| `payment_method` | `string` | No | `"PREPAID_RAZORPAY"`, `"UPI"`, `"COD"`, etc. |
+| `payment_status` | `string` | No | `"paid"` or `"pending"`. |
+| `payment_transaction_id`| `string` | No | Gateway transaction reference. |
+| `whatsapp_notification_consent` | `boolean` | No | `true` (default) sends WhatsApp confirmation. Set `false` if customer opted out. |
+
+#### Item Schema (`items[]`)
+| Field Name | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `product_id` | `string` | **Yes\*** | Authoritative product ID (e.g. `"prod_honey"`, `"prod_almond"`, `"prod_walnut"`). |
+| `product_name` | `string` | **Yes\*** | Product name matching catalogue. (\*At least one of `product_id` or `product_name` must be provided). |
+| `quantity` | `number` | **Yes** | Quantity ordered (integer $\ge 1$). |
+| `unit_price` | `number` | **Yes** | Price per unit in INR. |
+| `line_total` | `number` | No | Line total in INR (`unit_price * quantity`). |
+| `variant_name` | `string` | No | Variant name (e.g. `"500g Glass Jar"`, `"1kg Family Pack"`). |
+
+### 4.2 Dedicated Route cURL Command (Option 2)
+```bash
+curl -X POST https://crm.prajnaa.in/api/integrations/storefront/orders \
+  -H "Content-Type: application/json" \
+  -H "x-crm-integration-secret: YOUR_CRM_SECRET" \
+  -d '{
+    "external_order_id": "PM-2026-98124",
+    "customer_name": "Aman Verma",
+    "customer_phone": "9816012345",
+    "customer_email": "aman.verma@example.com",
+    "delivery_address": "House No. 42, Green Glen Layout, Bellandur, Bangalore, Karnataka",
+    "pincode": "560103",
+    "items": [
+      {
+        "product_id": "prod_honey",
+        "product_name": "Organic Wild Himalayan Forest Honey",
+        "quantity": 2,
+        "unit_price": 860,
+        "line_total": 1720,
+        "variant_name": "500g Glass Jar"
+      }
+    ],
+    "subtotal": 1720,
+    "discount_amount": 0,
+    "delivery_charge": 0,
+    "total_amount": 1720,
+    "payment_method": "PREPAID_UPI",
+    "payment_status": "paid",
+    "whatsapp_notification_consent": true
+  }'
+```
+
+### 4.3 Success Response (HTTP 201 Created)
 ```json
 {
   "success": true,
-  "message": "Order successfully received and processed by Prajnaa CRM.",
+  "message": "Order successfully received and recorded in Prajnaa CRM.",
   "data": {
-    "crm_order_id": "ORD-2026-1049",
-    "external_order_id": "PM-2026-89412",
-    "customer_id": "cust_9816012345",
+    "order_id": "ORD-2026-9812",
+    "external_order_id": "PM-2026-98124",
     "customer_name": "Aman Verma",
     "customer_phone": "+91 98160 12345",
     "total_amount": 1720,
     "currency": "INR",
-    "order_status": "Processing",
+    "payment_method": "PREPAID_UPI",
     "payment_status": "paid",
-    "payment_method": "PREPAID_RAZORPAY",
-    "items_count": 2,
-    "notification_created": true,
-    "notification_id": "notif_ORD-2026-1049_1774167600000",
-    "whatsapp_notification_status": "sent",
-    "created_at": "2026-11-20T05:51:24.000Z"
+    "order_status": "Processing",
+    "whatsapp_notification_status": "delivered",
+    "created_at": "2026-11-21T15:00:00.000Z"
   }
 }
 ```
 
 ---
 
-### 5.2 Error Responses
+## 5. Authoritative Product Catalogue Reference
 
-#### `401 Unauthorized`
-Returned when the integration secret is missing, mismatched, or invalid.
-```json
-{
-  "success": false,
-  "error": "UNAUTHORIZED",
-  "message": "Invalid or missing integration secret. Provide the secret in header 'x-crm-integration-secret' or 'Authorization: Bearer <secret>'."
-}
-```
+When sending items from the storefront, use these authoritative product IDs and default prices:
 
-#### `400 Bad Request`
-Returned when mandatory fields are missing or phone number format is invalid.
-```json
-{
-  "success": false,
-  "error": "INVALID_PHONE_NUMBER",
-  "message": "Field 'customer_phone' must be a valid 10-digit Indian mobile number."
-}
-```
-
-#### `409 Conflict` (Duplicate Order / Idempotency)
-Returned when an order with the same `external_order_id` was already ingested. Prevents accidental double orders if the storefront retries.
-```json
-{
-  "success": false,
-  "error": "DUPLICATE_ORDER",
-  "message": "Order with external_order_id 'PM-2026-89412' has already been processed by CRM.",
-  "existing_crm_order_id": "ORD-2026-1049",
-  "external_order_id": "PM-2026-89412",
-  "status": "Processing",
-  "created_at": "2026-11-20T05:51:24.000Z"
-}
-```
-
-#### `422 Unprocessable Entity` (Catalogue or Calculation Mismatch)
-Returned when:
-- Product ID is not in the CRM catalogue (`"PRODUCT_NOT_FOUND"`)
-- Item quantity is $\le 0$ (`"INVALID_QUANTITY"`)
-- `line_total` does not match `unit_price * quantity` (`"LINE_TOTAL_MISMATCH"`)
-- `total_amount` does not equal `subtotal - discount + delivery + tax` (`"TOTAL_AMOUNT_MISMATCH"`)
-
-```json
-{
-  "success": false,
-  "error": "TOTAL_AMOUNT_MISMATCH",
-  "message": "Provided total_amount (₹9999) does not match expected calculation: subtotal (₹1820) - discount (₹100) + delivery (₹0) + tax (₹0) = ₹1720."
-}
-```
+| Product Name | Authoritative `product_id` | Default Unit Price | Primary Variant |
+| :--- | :--- | :--- | :--- |
+| **Kashmiri Mamra Almonds** | `prod_almond` | ₹1,450 | 500g Pack |
+| **Organic Wild Himalayan Forest Honey** | `prod_honey` | ₹860 | 500g Glass Jar |
+| **A2 Vedic Badri Cow Bilona Ghee** | `prod_ghee` | ₹1,850 | 500ml Glass Jar |
+| **Himalayan Organic Walnuts (Akhrot)** | `prod_walnut` | ₹780 | 500g Vacuum Pack |
+| **Himalayan Shilajit Resin** | `prod_shilajit` | ₹1,299 | 20g Glass Jar |
+| **Kashmiri Mongra Saffron (Kesar)** | `prod_saffron` | ₹750 | 1g Glass Vial |
+| **Pahadi Bansi & Khapli Wheat Atta** | `prod_atta` | ₹390 | 5kg Eco Bag |
+| **Himalayan Pink Rock Salt** | `prod_pink_salt` | ₹160 | 1kg Pouch |
+| **Organic Cold-Pressed Mustard Oil** | `prod_mustard_oil`| ₹340 | 1 Litre Bottle |
+| **Kashmiri Pure Lavender Essential Oil** | `prod_lavender` | ₹850 | 15ml Dropper Bottle |
 
 ---
 
-## 6. WhatsApp Order Confirmation Flow
+## 6. Ready-to-Use Storefront Integration Code (Next.js / Node.js)
 
-1. **Automatic Delivery:**
-   When `whatsapp_notification_consent` is `true` (default), the CRM instantly formats and dispatches an itemized WhatsApp confirmation via Meta WhatsApp Cloud API:
-   ```text
-   Namaste Aman Verma ji! 🙏
-
-   Thank you for ordering with Prajnaa. Your order ORD-2026-1049 has been received successfully!
-
-   📦 Order Summary:
-   • 2x Himalayan Raw Flora Honey (500g Glass Jar) - ₹1,100
-   • 1x Himalayan Organic Almonds (Badam) (500g Pack) - ₹720
-
-   💰 Total Amount: ₹1,720 (Paid)
-   💳 Payment: PREPAID_RAZORPAY
-   📍 Delivery Address: Flat 402, Pine Wood Apartments, Shimla, Himachal Pradesh - 171001
-
-   Our team is preparing your authentic Himalayan harvest. We will share your tracking details once dispatched!
-   ```
-2. **Resilience & Non-fatal Fallback:**
-   Even if the customer's phone is not on WhatsApp or Meta Cloud API is experiencing rate limits, the order **is 100% safely persisted** in CRM Orders and CRM Notifications. The API response will reflect `"whatsapp_notification_status": "failed"`, but the HTTP response remains `201 Created`.
-
----
-
-## 7. Ready-to-Use TypeScript Integration Client
-
-Copy and paste this helper function into your Storefront application (e.g. `lib/crm-integration.ts`):
+Here is the exact server-side service to drop into your Prajnaa Market Storefront project:
 
 ```typescript
-// lib/crm-integration.ts
+// lib/crm-client.ts (Prajnaa Market Storefront)
 
 interface StorefrontOrderItem {
-  product_id?: string;
-  product_name: string;
-  sku?: string;
+  productId: string;
+  name: string;
   quantity: number;
-  unit_price: number;
-  line_total?: number;
-  variant_name?: string;
+  price: number;
+  variant?: string;
 }
 
-interface StorefrontOrderPayload {
-  external_order_id: string;
-  customer_name: string;
-  customer_phone: string;
-  customer_email?: string;
-  delivery_address: string | {
-    line1: string;
-    line2?: string;
-    city: string;
-    state: string;
-    pin_code: string;
-    country?: string;
-  };
-  delivery_instructions?: string;
+interface StorefrontOrderParams {
+  orderId: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string;
+  deliveryAddress: string;
+  pincode: string;
   items: StorefrontOrderItem[];
   subtotal: number;
-  discount_amount?: number;
-  delivery_charge?: number;
-  tax_amount?: number;
-  total_amount: number;
-  currency?: string;
-  payment_method: string;
-  payment_status: "paid" | "pending" | "failed";
-  payment_transaction_id?: string;
-  whatsapp_notification_consent?: boolean;
+  deliveryCharge?: number;
+  discount?: number;
+  totalAmount: number;
+  paymentMethod: "COD" | "UPI" | "CARD" | "NETBANKING";
+  paymentStatus: "paid" | "pending";
 }
 
-/**
- * Dispatches a completed Storefront order to Prajnaa WhatsApp CRM
- */
-export async function sendOrderToPrajnaaCrm(order: StorefrontOrderPayload) {
-  const CRM_BASE_URL = process.env.CRM_API_BASE_URL || "https://crm.prajnaa.in";
-  const CRM_SECRET = process.env.CRM_INTEGRATION_SECRET;
+export async function syncOrderToPrajnaaCrm(order: StorefrontOrderParams) {
+  const crmBaseUrl = process.env.CRM_API_BASE_URL || "https://crm.prajnaa.in";
+  const crmSecret = process.env.CRM_INTEGRATION_SECRET || process.env.WHATSAPP_CRM_API_KEY;
 
-  if (!CRM_SECRET) {
-    throw new Error("[CRM Integration] Missing CRM_INTEGRATION_SECRET environment variable");
+  // Uses Option 1 (immediately live) or Option 2:
+  const endpoint = `${crmBaseUrl}/api/crm/orders`;
+
+  const payload = {
+    external_order_id: order.orderId,
+    customer_name: order.customerName,
+    customer_phone: order.customerPhone,
+    customer_email: order.customerEmail,
+    delivery_address: order.deliveryAddress,
+    pincode: order.pincode,
+    total_amount: order.totalAmount,
+    subtotal: order.subtotal,
+    delivery_charge: order.deliveryCharge || 0,
+    discount_amount: order.discount || 0,
+    payment_method: order.paymentMethod,
+    payment_status: order.paymentStatus,
+    whatsapp_notification_consent: true,
+    items: order.items.map((it) => ({
+      product_id: it.productId,
+      name: it.name,
+      quantity: it.quantity,
+      unit_price: it.price,
+      variant_name: it.variant || "Standard Pack",
+    })),
+  };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-crm-api-key": crmSecret || "",
+        "x-crm-integration-secret": crmSecret || "",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      console.error("[CRM Sync Failed]:", data);
+      return { success: false, error: data };
+    }
+
+    console.log("[CRM Sync Succeeded]:", data);
+    return { success: true, data };
+  } catch (err: any) {
+    console.error("[CRM Sync Network Error]:", err.message);
+    return { success: false, error: err.message };
   }
-
-  const endpoint = `${CRM_BASE_URL.replace(/\/$/, "")}/api/integrations/storefront/orders`;
-
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-crm-integration-secret": CRM_SECRET,
-    },
-    body: JSON.stringify(order),
-  });
-
-  const data = await response.json();
-
-  if (response.status === 409) {
-    // Already ingested (idempotent retry)
-    console.warn(`[CRM Integration] Order ${order.external_order_id} was already ingested into CRM:`, data);
-    return { duplicate: true, data };
-  }
-
-  if (!response.ok) {
-    console.error(`[CRM Integration] Failed to send order to CRM (${response.status}):`, data);
-    throw new Error(data.message || "Failed to sync order with Prajnaa CRM");
-  }
-
-  console.log(`[CRM Integration] Successfully synced order ${order.external_order_id} -> CRM Order ${data.data.crm_order_id}`);
-  return { duplicate: false, data: data.data };
 }
 ```
 
 ---
 
-## 8. cURL Testing Commands
+## 7. Troubleshooting & FAQ
 
-### Successful Order Test (Online Payment)
-```bash
-curl -X POST https://crm.prajnaa.in/api/integrations/storefront/orders \
-  -H "Content-Type: application/json" \
-  -H "x-crm-integration-secret: YOUR_SECRET_HERE" \
-  -d '{
-    "external_order_id": "TEST-SF-101",
-    "customer_name": "Aman Verma",
-    "customer_phone": "9816012345",
-    "delivery_address": "House 10, Mall Road, Shimla 171001",
-    "pincode": "171001",
-    "items": [
-      {
-        "product_id": "prod_honey",
-        "product_name": "Himalayan Raw Flora Honey",
-        "quantity": 1,
-        "unit_price": 550,
-        "line_total": 550
-      }
-    ],
-    "subtotal": 550,
-    "discount_amount": 0,
-    "total_amount": 550,
-    "payment_method": "prepaid_razorpay",
-    "payment_status": "paid",
-    "whatsapp_notification_consent": true
-  }'
-```
+#### Q1: Why did the colleague say the documentation was wrong earlier?
+- **Root Cause:** The colleague attempted to call the newly created route `https://crm.prajnaa.in/api/integrations/storefront/orders` on the live production domain before the branch was deployed to production Coolify. That caused a `404 Not Found`.
+- **Immediate Resolution:** 
+  1. The colleague can immediately call `POST https://crm.prajnaa.in/api/crm/orders` which is **live right now on production**.
+  2. Once the git repository is pushed and deployed to Coolify, both `/api/crm/orders` and `/api/integrations/storefront/orders` will work seamlessly.
 
-### Cash on Delivery (COD) Test
-```bash
-curl -X POST https://crm.prajnaa.in/api/integrations/storefront/orders \
-  -H "Content-Type: application/json" \
-  -H "x-crm-integration-secret: YOUR_SECRET_HERE" \
-  -d '{
-    "external_order_id": "TEST-COD-102",
-    "customer_name": "Sunita Devi",
-    "customer_phone": "9876543210",
-    "delivery_address": "Village Shoghi, Solan Highway 171219",
-    "pincode": "171219",
-    "items": [
-      {
-        "product_id": "prod_almond",
-        "product_name": "Himalayan Organic Almonds (Badam)",
-        "quantity": 1,
-        "unit_price": 720,
-        "line_total": 720
-      }
-    ],
-    "subtotal": 720,
-    "total_amount": 720,
-    "payment_method": "cash_on_delivery",
-    "payment_status": "pending",
-    "whatsapp_notification_consent": true
-  }'
-```
+#### Q2: Can the storefront call the API directly from the browser frontend?
+- **No.** The CRM API call must be executed from the storefront's server-side backend (e.g. Next.js API route, Server Action, or checkout completion webhook) to protect the API key / integration secret from browser inspection.

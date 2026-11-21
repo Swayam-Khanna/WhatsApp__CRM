@@ -16,9 +16,26 @@ import {
   getStoredOrders,
   saveStoredOrder,
   saveStoredMessage,
+  saveStoredNotification,
+  saveStoredCustomerMeta,
+  resurrectContact,
 } from "../../../../backend/lib/crm-store.server.ts";
 
 export const dynamic = "force-dynamic";
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, x-crm-api-key, x-crm-integration-secret, Authorization",
+  "Access-Control-Max-Age": "86400",
+};
+
+export async function OPTIONS() {
+  return new Response(null, {
+    status: 204,
+    headers: CORS_HEADERS,
+  });
+}
 
 let cachedOrders: { data: any; timestamp: number } | null = null;
 
@@ -143,14 +160,18 @@ export async function GET() {
  */
 export async function POST(req: Request) {
   try {
-    // 1. Authenticate if WHATSAPP_CRM_API_KEY is configured
-    const expectedApiKey = process.env.WHATSAPP_CRM_API_KEY;
-    if (expectedApiKey) {
-      const authHeader = req.headers.get("x-crm-api-key") || req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
-      if (!authHeader || authHeader !== expectedApiKey) {
+    // 1. Authenticate if WHATSAPP_CRM_API_KEY or CRM_INTEGRATION_SECRET is configured
+    const configuredSecret = process.env.WHATSAPP_CRM_API_KEY || process.env.CRM_INTEGRATION_SECRET;
+    if (configuredSecret) {
+      const authHeader =
+        req.headers.get("x-crm-api-key") ||
+        req.headers.get("x-crm-integration-secret") ||
+        req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+
+      if (!authHeader || (authHeader.trim() !== configuredSecret.trim() && authHeader.trim() !== process.env.CRM_INTEGRATION_SECRET?.trim() && authHeader.trim() !== process.env.WHATSAPP_CRM_API_KEY?.trim())) {
         return Response.json(
-          { error: "Unauthorized: Invalid or missing CRM API key", code: "UNAUTHORIZED" },
-          { status: 401 }
+          { error: "Unauthorized: Invalid or missing CRM API key/secret", code: "UNAUTHORIZED" },
+          { status: 401, headers: CORS_HEADERS }
         );
       }
     }
@@ -161,40 +182,102 @@ export async function POST(req: Request) {
     if (!newOrder || typeof newOrder !== "object") {
       return Response.json(
         { error: "Invalid order data: Payload must be a non-empty JSON object", code: "INVALID_ORDER_DATA" },
-        { status: 400 }
+        { status: 400, headers: CORS_HEADERS }
       );
     }
 
-    const orderNum = (newOrder.orderNumber || newOrder.id || "").toString().trim();
+    const orderNum = (
+      newOrder.external_order_id ||
+      newOrder.externalOrderId ||
+      newOrder.orderNumber ||
+      newOrder.id ||
+      ""
+    ).toString().trim();
+
     if (!orderNum) {
       return Response.json(
-        { error: "Invalid order data: Missing required 'orderNumber' or 'id'", code: "MISSING_ORDER_ID" },
-        { status: 400 }
+        { error: "Invalid order data: Missing required 'external_order_id', 'orderNumber', or 'id'", code: "MISSING_ORDER_ID" },
+        { status: 400, headers: CORS_HEADERS }
       );
     }
 
-    const customerPhone = (newOrder.customerPhone || "").toString().trim();
-    if (!customerPhone || customerPhone.replace(/\D/g, "").length < 10) {
+    const rawPhone = (newOrder.customer_phone || newOrder.customerPhone || "").toString().trim();
+    const cleanPhoneDigits = rawPhone.replace(/\D/g, "");
+    if (!rawPhone || cleanPhoneDigits.length < 10) {
       return Response.json(
-        { error: "Invalid order data: Valid customer phone number is required", code: "INVALID_PHONE" },
-        { status: 400 }
+        { error: "Invalid order data: Valid 10-digit customer phone number is required", code: "INVALID_PHONE" },
+        { status: 400, headers: CORS_HEADERS }
       );
     }
+    const customerPhone = cleanPhoneDigits.length === 10
+      ? `+91 ${cleanPhoneDigits.slice(0, 5)} ${cleanPhoneDigits.slice(5)}`
+      : rawPhone;
 
     if (!Array.isArray(newOrder.items) || newOrder.items.length === 0) {
       return Response.json(
-        { error: "Invalid order data: At least one order item is required", code: "EMPTY_ITEMS" },
-        { status: 400 }
+        { error: "Invalid order data: At least one order item is required in 'items'", code: "EMPTY_ITEMS" },
+        { status: 400, headers: CORS_HEADERS }
       );
     }
 
-    const totalPaise = Number(newOrder.totalPaise ?? (newOrder.amount ? newOrder.amount * 100 : 0));
+    // Handle delivery address (string or object)
+    let fullDeliveryAddress = "";
+    let extractedPincode = (newOrder.pincode || newOrder.pin_code || "").toString().trim();
+    if (newOrder.delivery_address && typeof newOrder.delivery_address === "object") {
+      const addr = newOrder.delivery_address;
+      const parts = [
+        addr.line1 || addr.address_line1 || "",
+        addr.line2 || addr.address_line2 || "",
+        addr.city || "",
+        addr.state || "",
+        addr.country || "India",
+      ].filter(Boolean);
+      fullDeliveryAddress = parts.join(", ");
+      if (!extractedPincode) extractedPincode = (addr.pin_code || addr.pincode || "").toString().trim();
+    } else {
+      fullDeliveryAddress = (newOrder.delivery_address || newOrder.deliveryAddress || "").toString().trim();
+    }
+
+    // Handle monetary calculations
+    let totalPaise = 0;
+    if (newOrder.totalPaise !== undefined) {
+      totalPaise = Number(newOrder.totalPaise);
+    } else if (newOrder.total_amount !== undefined) {
+      totalPaise = Math.round(Number(newOrder.total_amount) * 100);
+    } else if (newOrder.amount !== undefined) {
+      totalPaise = Math.round(Number(newOrder.amount) * 100);
+    } else {
+      totalPaise = newOrder.items.reduce((sum: number, it: any) => {
+        const p = it.unit_price ?? it.unitPrice ?? it.price ?? 0;
+        const q = it.quantity ?? 1;
+        return sum + Math.round(p * q * 100);
+      }, 0);
+    }
+
     if (isNaN(totalPaise) || totalPaise < 0) {
       return Response.json(
-        { error: "Invalid order data: totalPaise must be a non-negative number", code: "INVALID_TOTAL" },
-        { status: 400 }
+        { error: "Invalid order data: Total amount must be a non-negative number", code: "INVALID_TOTAL" },
+        { status: 400, headers: CORS_HEADERS }
       );
     }
+
+    // Normalize items
+    const normalizedItems = newOrder.items.map((it: any) => {
+      const price = Number(it.unit_price ?? it.unitPrice ?? it.price ?? 0);
+      const quantity = Math.max(1, Number(it.quantity ?? 1));
+      const total = Number(it.line_total ?? it.lineTotal ?? it.total ?? (price * quantity));
+      return {
+        productId: it.product_id || it.productId || `prod_${(it.name || "item").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+        name: it.product_name || it.productName || it.name || "Product",
+        sku: it.sku || `PM-${orderNum.slice(-4)}`,
+        quantity,
+        price,
+        unitPricePaise: Math.round(price * 100),
+        total,
+        totalPaise: Math.round(total * 100),
+        weight: it.variant_name || it.variantName || it.weight || "Standard Pack",
+      };
+    });
 
     // 3. Lookup existing order in persistent store or MongoDB
     const storedList = getStoredOrders();
@@ -219,16 +302,30 @@ export async function POST(req: Request) {
     const alreadyConfirmed = Boolean(previousConfirmation?.sent);
 
     // 4. Clean and normalize order record
+    const customerName = (newOrder.customer_name || newOrder.customerName || existingOrder?.customerName || "Customer").toString().trim();
+    const customerEmail = (newOrder.customer_email || newOrder.customerEmail || existingOrder?.customerEmail || null);
+    const paymentStatus = (newOrder.payment_status || newOrder.paymentStatus || "pending").toString().toLowerCase();
+    const paymentMethod = (newOrder.payment_method || newOrder.paymentMethod || "COD").toString().toUpperCase();
+
     const persistedOrder = {
       ...(existingOrder || dbExistingOrder || {}),
       ...newOrder,
       id: orderNum,
       orderNumber: orderNum,
+      customerName,
       customerPhone,
+      customerEmail,
+      deliveryAddress: fullDeliveryAddress,
+      shippingAddressSnapshot: fullDeliveryAddress,
+      pincode: extractedPincode,
+      items: normalizedItems,
       totalPaise: Math.round(totalPaise),
+      amount: Math.round(totalPaise) / 100,
+      totalAmount: Math.round(totalPaise) / 100,
       status: newOrder.status || "Processing",
-      paymentStatus: newOrder.paymentStatus || "pending",
-      paymentMethod: newOrder.paymentMethod || "whatsapp",
+      paymentStatus,
+      paymentMethod,
+      source: newOrder.source || "storefront",
       updatedAt: new Date().toISOString(),
     };
 
@@ -397,20 +494,81 @@ export async function POST(req: Request) {
       }
     }
 
+    // 9. Generate internal CRM notification for admin
+    try {
+      const notifTitle = `New Order: ${orderNum}`;
+      const notifMessage = `Order ${orderNum} received from ${customerName} (${customerPhone}) for ₹${(totalPaise / 100).toFixed(2)}.`;
+      const notificationRecord = {
+        id: `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        title: notifTitle,
+        message: notifMessage,
+        type: "order_created",
+        orderNumber: orderNum,
+        read: false,
+        createdAt: new Date().toISOString(),
+      };
+      saveStoredNotification(notificationRecord);
+      if (mongoDb) {
+        await mongoDb.collection("crm_notifications").insertOne(notificationRecord).catch(() => {});
+      }
+    } catch (notifErr) {
+      console.warn("[CRM Orders] Notification note:", notifErr);
+    }
+
+    // 10. Upsert Customer Contact
+    try {
+      const clean10 = cleanPhoneDigits.slice(-10);
+      const customerRecord = {
+        phone: clean10,
+        formattedPhone: customerPhone,
+        name: customerName,
+        email: customerEmail,
+        address: fullDeliveryAddress,
+        pincode: extractedPincode,
+        lastOrderNumber: orderNum,
+        lastOrderAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      saveStoredCustomerMeta(clean10, customerRecord);
+      resurrectContact(clean10, customerName);
+      if (mongoDb) {
+        await mongoDb.collection("crm_customers").updateOne(
+          { phone: clean10 },
+          {
+            $set: {
+              ...customerRecord,
+              updatedAt: new Date(),
+            },
+            $inc: { orderCount: 1, totalSpent: Math.round(totalPaise) / 100 },
+            $setOnInsert: {
+              createdAt: new Date(),
+            },
+          },
+          { upsert: true }
+        ).catch(() => {});
+      }
+    } catch (custErr) {
+      console.warn("[Customer Upsert] Note:", custErr);
+    }
+
     invalidateOrdersCache();
 
-    return Response.json({
-      success: true,
-      order: persistedOrder,
-      whatsapp: whatsappNotification,
-      whatsappNotification: whatsappNotification,
-      storage: "persistent_universal",
-    });
+    return Response.json(
+      {
+        success: true,
+        order: persistedOrder,
+        data: persistedOrder,
+        whatsapp: whatsappNotification,
+        whatsappNotification: whatsappNotification,
+        storage: "persistent_universal",
+      },
+      { headers: CORS_HEADERS }
+    );
   } catch (err: any) {
     console.error("[CRM Orders POST Error]:", err);
     return Response.json(
       { error: "Internal Server Error: Failed to process order", code: "INTERNAL_ERROR", details: err?.message },
-      { status: 500 }
+      { status: 500, headers: CORS_HEADERS }
     );
   }
 }

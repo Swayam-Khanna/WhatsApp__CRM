@@ -381,4 +381,68 @@ describe("PRAJNAA STOREFRONT-TO-CRM ORDER INTEGRATION TEST SUITE", () => {
       response.headers.get("access-control-allow-methods").includes("POST")
     );
   });
+
+  // TEST 15: Fallback / Existing Live Route (/api/crm/orders) accepts snake_case storefront payload
+  it("Scenario 15: Live route (/api/crm/orders) accepts snake_case storefront payload and creates order & notification", async () => {
+    const crmOrdersRoute = await import("../app/api/crm/orders/route.ts");
+    const testId = `LIVE-SF-${Date.now()}`;
+    const payload = createValidPayload({ external_order_id: testId });
+
+    const req = createMockRequest({
+      headers: { "x-crm-integration-secret": validSecret },
+      body: payload,
+    });
+
+    const response = await crmOrdersRoute.POST(req);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+
+    assert.equal(result.success, true);
+    assert.ok(result.order);
+    assert.equal(result.order.orderNumber, testId);
+    assert.ok(result.order.totalPaise > 0);
+  });
+
+  // TEST 16: Fallback / Existing Live Route (/api/crm/orders) accepts camelCase payload
+  it("Scenario 16: Live route (/api/crm/orders) accepts camelCase payload with orderNumber and totalPaise", async () => {
+    const crmOrdersRoute = await import("../app/api/crm/orders/route.ts");
+    const testNum = `LIVE-CC-${Date.now()}`;
+    const payload = {
+      orderNumber: testNum,
+      customerName: "Rohan Sharma",
+      customerPhone: "9876543210",
+      customerEmail: "rohan@example.com",
+      deliveryAddress: "Flat 101, Sunshine Heights, Mumbai 400001",
+      pincode: "400001",
+      totalPaise: 172000,
+      paymentMethod: "UPI",
+      paymentStatus: "paid",
+      items: [
+        {
+          productId: "prod_honey",
+          name: "Organic Wild Himalayan Forest Honey",
+          sku: "PM-HNY-500",
+          quantity: 2,
+          price: 860,
+          unitPricePaise: 86000,
+          total: 1720,
+          totalPaise: 172000,
+          weight: "500g Glass Jar",
+        },
+      ],
+    };
+
+    const req = createMockRequest({
+      headers: { "x-crm-api-key": validSecret },
+      body: payload,
+    });
+
+    const response = await crmOrdersRoute.POST(req);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+
+    assert.equal(result.success, true);
+    assert.equal(result.order.orderNumber, testNum);
+    assert.equal(result.order.totalPaise, 172000);
+  });
 });
