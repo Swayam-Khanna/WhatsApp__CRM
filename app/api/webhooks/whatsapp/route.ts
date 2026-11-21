@@ -19,6 +19,13 @@ import {
 } from "../../../../backend/lib/crm-store.server.ts";
 import { safeCompare } from "../../../../backend/lib/server-auth.ts";
 import { enforceRateLimit, RATE_LIMIT_TIERS } from "../../../../backend/lib/distributed-rate-limiter.ts";
+import {
+  claimMessageForProcessing,
+  markMessageReplyQueued,
+  markMessageReplySent,
+  markMessageReplyFailed,
+  isMessageAlreadyReplied,
+} from "../../../../backend/lib/message-lock.server.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -193,33 +200,18 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
   for (const msg of messages) {
     if (!msg.id) continue;
 
-    // 1. In-memory deduplication check
-    if (globalThis.__dispatchedAutoReplyMsgIds?.has(msg.id)) {
-      console.log(`[WhatsApp Webhook] In-memory lock: Message ${msg.id} already being processed. Skipping duplicate.`);
+    // Atomic claim: In-memory, disk and database multi-tier lock
+    const claim = await claimMessageForProcessing(msg.id, {
+      fromPhone: msg.fromPhone,
+      text: msg.text,
+    });
+
+    if (!claim.claimed) {
+      console.log(`[WhatsApp Webhook] Idempotency claim skipped for ${msg.id}: ${claim.reason}`);
       continue;
     }
-    globalThis.__dispatchedAutoReplyMsgIds?.add(msg.id);
 
-    // 2. Atomic database lock across concurrent instances / serverless processes / Meta retries
-    if (db) {
-      try {
-        const lockRes = await db.collection("crm_auto_reply_locks").updateOne(
-          { _id: msg.id },
-          { $setOnInsert: { msgId: msg.id, createdAt: new Date() } },
-          { upsert: true }
-        );
-        if (lockRes.matchedCount > 0) {
-          console.log(`[WhatsApp Webhook] Atomic DB lock: Message ${msg.id} already processed by another instance. Skipping.`);
-          continue;
-        }
-      } catch (dbLockErr: any) {
-        // E11000 duplicate key error means another concurrent request inserted first
-        console.log(`[WhatsApp Webhook] Atomic DB lock race handled for ${msg.id}. Skipping duplicate.`);
-        continue;
-      }
-    }
-
-    // 3. Check existing messages in DB or disk feed
+    // Check existing messages in memory or disk feed
     const isAlreadyInFeed = (globalThis.__globalWhatsAppFeed || []).some((m: any) => m.id === msg.id);
     if (isAlreadyInFeed) {
       console.log(`[WhatsApp Webhook] Idempotency: Message ${msg.id} already in feed. Skipping.`);
@@ -414,37 +406,16 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
 
     // Automated customer bot reply if message is NOT from the store admin
     if (!isAdminSender && !isOutboundFromPhone && botResult && botResult.shouldSend && botResult.replyText) {
-      // In-memory check: Ensure only one auto-reply per message ID in the current process
-      if (globalThis.__dispatchedAutoReplyMsgIds?.has(msg.id)) {
-        console.log(`[WhatsApp Webhook] In-memory auto-reply lock: Already replied to ${msg.id}. Skipping.`);
+      // 1. Strict One-Message-One-Reply Check
+      if (isMessageAlreadyReplied(msg.id)) {
+        console.log(`[WhatsApp Webhook] Idempotency: Auto-reply already sent for message ${msg.id}. Skipping duplicate reply.`);
         continue;
       }
-
-      // MongoDB atomic lock: Guarantees exactly-once execution across serverless lambdas and retries
-      let isReplyLocked = false;
-      if (db) {
-        try {
-          const lockResult = await db.collection("crm_auto_reply_locks").updateOne(
-            { _id: msg.id },
-            { $setOnInsert: { msgId: msg.id, createdAt: new Date() } },
-            { upsert: true }
-          );
-          if (lockResult.matchedCount > 0) {
-            isReplyLocked = true;
-            console.log(`[WhatsApp Webhook] Database atomic lock: Auto-reply already dispatched for message ${msg.id}. Skipping duplicate send.`);
-          }
-        } catch (lockErr) {
-          console.warn("[WhatsApp Webhook] Auto-reply lock check note:", lockErr);
-        }
-      }
-
-      if (isReplyLocked) {
-        continue;
-      }
-
-      globalThis.__dispatchedAutoReplyMsgIds?.add(msg.id);
 
       const autoReplyText = botResult.replyText;
+
+      // 2. Mark reply as QUEUED before initiating outbound network call
+      await markMessageReplyQueued(msg.id, autoReplyText);
 
       const autoReplyRecord = {
         id: `msg_auto_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -469,44 +440,60 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
           text: autoReplyText,
         });
 
-        autoReplyRecord.id = sendResult.messageId || autoReplyRecord.id;
-        autoReplyRecord.status = sendResult.success ? "sent" : "failed";
-        autoReplyRecord.mode = sendResult.mode;
-        saveStoredMessage(autoReplyRecord);
+        if (sendResult.success) {
+          autoReplyRecord.id = sendResult.messageId || autoReplyRecord.id;
+          autoReplyRecord.status = "sent";
+          autoReplyRecord.mode = sendResult.mode;
+          saveStoredMessage(autoReplyRecord);
 
-        if (isPostgresAvailable()) {
-          try {
-            await pgDb
-              .insert(crmMessages)
-              .values({
-                id: autoReplyRecord.id,
-                direction: "outbound",
-                sender: "business",
-                from: autoReplyRecord.from,
-                to: autoReplyRecord.to,
-                customerName: resolvedCustomerName,
-                text: autoReplyText,
-                timestamp: new Date(autoReplyRecord.timestamp),
-                status: autoReplyRecord.status,
-                isAutomated: true,
-                mode: autoReplyRecord.mode,
-                createdAt: autoReplyRecord.createdAt,
-              })
-              .onConflictDoNothing();
-          } catch (pgSendErr) {}
-        }
+          // Mark message as SENT in the lock state machine
+          await markMessageReplySent(msg.id, {
+            replyMessageId: sendResult.messageId,
+            replyText: autoReplyText,
+            mode: sendResult.mode,
+          });
 
-        if (db) {
-          try {
-            await db.collection("crm_messages").updateOne(
-              { id: autoReplyRecord.id },
-              { $setOnInsert: autoReplyRecord },
-              { upsert: true }
-            );
-          } catch {}
+          if (isPostgresAvailable()) {
+            try {
+              await pgDb
+                .insert(crmMessages)
+                .values({
+                  id: autoReplyRecord.id,
+                  direction: "outbound",
+                  sender: "business",
+                  from: autoReplyRecord.from,
+                  to: autoReplyRecord.to,
+                  customerName: resolvedCustomerName,
+                  text: autoReplyText,
+                  timestamp: new Date(autoReplyRecord.timestamp),
+                  status: autoReplyRecord.status,
+                  isAutomated: true,
+                  mode: autoReplyRecord.mode,
+                  createdAt: autoReplyRecord.createdAt,
+                })
+                .onConflictDoNothing();
+            } catch (pgSendErr) {}
+          }
+
+          if (db) {
+            try {
+              await db.collection("crm_messages").updateOne(
+                { id: autoReplyRecord.id },
+                { $setOnInsert: autoReplyRecord },
+                { upsert: true }
+              );
+            } catch {}
+          }
+        } else {
+          autoReplyRecord.status = "failed";
+          saveStoredMessage(autoReplyRecord);
+          await markMessageReplyFailed(msg.id, sendResult.error || "Meta API send rejected");
         }
-      } catch (sendErr) {
+      } catch (sendErr: any) {
         console.warn("[WhatsApp Service] Auto-reply send error:", sendErr);
+        autoReplyRecord.status = "failed";
+        saveStoredMessage(autoReplyRecord);
+        await markMessageReplyFailed(msg.id, sendErr?.message || "Send exception");
       }
     }
   }

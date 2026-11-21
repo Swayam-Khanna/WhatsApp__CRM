@@ -4,7 +4,7 @@ import {
   saveStoredOrder,
   saveStoredNotification,
 } from "./crm-store.server.ts";
-import { getAuthoritativeCrmProducts, AuthoritativeProduct } from "./product-registry.ts";
+import { getAuthoritativeCrmProducts, type AuthoritativeProduct } from "./product-registry.ts";
 import { normalizeIndianPhone } from "./crm-sync.server.ts";
 import { db as pgDb, isPostgresAvailable } from "../db.ts";
 import { crmOrders as pgCrmOrders } from "../schema/crm.ts";
@@ -39,6 +39,7 @@ export interface WhatsAppOrderEvaluationResult {
   orderCreated?: boolean;
   order?: any;
   notification?: any;
+  draft?: WhatsAppOrderDraft;
 }
 
 // In-memory singletons for draft management and idempotency locks
@@ -221,7 +222,7 @@ export function extractOrderItemsFromText(
     {
       key: "mustard oil",
       targetProductId: "prod_mustard_oil",
-      synonyms: ["mustard oil", "sarson ka tel", "sarson tel", "kachi ghani", "sarson oil", "sarson", "सरसों का तेल", "सरसों तेल"],
+      synonyms: ["mustard oil", "sarson ka tel", "sarson tel", "kachi ghani", "sarson oil", "sarson", "oil", "tel", "सरसों का तेल", "सरसों तेल", "तेल"],
       defaultVariant: "1 Litre Bottle",
     },
     {
@@ -526,6 +527,33 @@ export async function saveCustomerOrderDraft(
 }
 
 /**
+ * Helper to build clear, standardized order summary before customer confirmation
+ */
+export function formatOrderConfirmationSummary(params: {
+  customerName?: string;
+  items: ExtractedOrderItem[];
+  total: number;
+  deliveryAddress?: string;
+}): string {
+  const nameLabel = params.customerName ? `${params.customerName} ji` : "ji";
+  const itemLines = params.items
+    .map((it, idx) => {
+      const variantStr = it.variantName && it.variantName !== "Standard Pack" ? ` (${it.variantName})` : "";
+      return `${idx + 1}. ${it.productName}${variantStr} - ${it.quantity} - ₹${it.totalPrice.toLocaleString("en-IN")}`;
+    })
+    .join("\n");
+
+  const addrBlock = params.deliveryAddress ? `\n\n📍 Delivery Address: ${params.deliveryAddress}` : "";
+
+  return (
+    `${nameLabel}, aapka order:\n\n` +
+    `${itemLines}\n\n` +
+    `Total: ₹${params.total.toLocaleString("en-IN")}${addrBlock}\n\n` +
+    `Kya main aapka order confirm kar doon?`
+  );
+}
+
+/**
  * Creates the order in CRM Orders and creates a Notification.
  * Idempotent: One message/draft creates strictly ONE order and ONE notification.
  */
@@ -643,7 +671,7 @@ export async function createOrderAndNotification(params: {
           status: "Processing",
           paymentStatus: "pending",
           items: orderRecord.items,
-          source: "WhatsApp",
+          paymentMethod: "whatsapp",
           createdAt: new Date(),
           updatedAt: new Date(),
         })
@@ -828,7 +856,7 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
     if (creationResult.success && creationResult.order) {
       const order = creationResult.order;
       const itemsListText = order.items
-        .map((it: any) => `• ${it.quantity}x ${it.name} (₹${(it.total || it.price * it.quantity).toLocaleString("en-IN")})`)
+        .map((it: any, idx: number) => `${idx + 1}. ${it.name} - ${it.quantity} - ₹${(it.total || it.price * it.quantity).toLocaleString("en-IN")}`)
         .join("\n");
 
       return {
@@ -839,11 +867,11 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
         replyText:
           `Namaste ${params.customerName || existingDraft.customerName || "Customer"} ji! 🙏\n\n` +
           `Aapka order *${order.orderNumber}* confirm ho gaya hai aur CRM Orders mein note kar liya gaya hai. 🌿\n\n` +
-          `*Order Summary:*\n${itemsListText}\n` +
+          `*Order Details:*\n${itemsListText}\n\n` +
           `*Total Amount:* ₹${order.amount.toLocaleString("en-IN")}\n` +
           `*Delivery Address:* ${order.deliveryAddress}\n` +
-          `*Payment:* UPI / Cash on Delivery\n\n` +
-          `Hamaari team ise jaldi hi pack karke dispatch karegi. Dhanyawad! 🌿`,
+          `*Payment Method:* ${order.paymentMethod || "Cash on Delivery / UPI"}\n\n` +
+          `Hamaari team ise jaldi hi pack karke dispatch karegi. Dhanyavaad! ❤️`,
       };
     }
   }
@@ -858,12 +886,13 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
       existingDraft.deliveryAddress = address;
       if (pincode) existingDraft.pincode = pincode;
     }
+    existingDraft.stage = existingDraft.deliveryAddress ? "awaiting_confirmation" : "awaiting_address";
     await saveCustomerOrderDraft(p, existingDraft);
 
     const total = existingDraft.items.reduce((sum, it) => sum + it.totalPrice, 0);
-    const summary = existingDraft.items.map((it) => `• ${it.quantity}x ${it.productName} (₹${it.totalPrice.toLocaleString("en-IN")})`).join("\n");
 
     if (!existingDraft.deliveryAddress) {
+      const summary = existingDraft.items.map((it) => `• ${it.quantity}x ${it.productName} (₹${it.totalPrice.toLocaleString("en-IN")})`).join("\n");
       return {
         isOrderWorkflow: true,
         replyText:
@@ -874,9 +903,12 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
 
     return {
       isOrderWorkflow: true,
-      replyText:
-        `Ji! Updated details note kar li gayi hain:\n\n${summary}\n*Total:* ₹${total.toLocaleString("en-IN")}\n📍 *Address:* ${existingDraft.deliveryAddress}\n\n` +
-        `Kya main aapka yeh order confirm kar doon? (Reply *OK* ya *Haan ji* karein)`,
+      replyText: formatOrderConfirmationSummary({
+        customerName: params.customerName || existingDraft.customerName,
+        items: existingDraft.items,
+        total,
+        deliveryAddress: existingDraft.deliveryAddress,
+      }),
     };
   }
 
@@ -890,14 +922,15 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
     await saveCustomerOrderDraft(p, existingDraft);
 
     const total = existingDraft.items.reduce((sum, it) => sum + it.totalPrice, 0);
-    const summary = existingDraft.items.map((it) => `• ${it.quantity}x ${it.productName} (₹${it.totalPrice.toLocaleString("en-IN")})`).join("\n");
 
     return {
       isOrderWorkflow: true,
-      replyText:
-        `Dhanyawad ${params.customerName || existingDraft.customerName || "Customer"} ji! 🌿 Aapka delivery address note kar liya gaya hai:\n📍 *${address}*\n\n` +
-        `*Order Details:*\n${summary}\n*Total Amount:* ₹${total.toLocaleString("en-IN")}\n\n` +
-        `Kya main aapka yeh order confirm kar doon? (Reply *OK* ya *Haan ji* karein)`,
+      replyText: formatOrderConfirmationSummary({
+        customerName: params.customerName || existingDraft.customerName,
+        items: existingDraft.items,
+        total,
+        deliveryAddress: address,
+      }),
     };
   }
 
@@ -945,9 +978,12 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
     return {
       isOrderWorkflow: true,
       draft,
-      replyText:
-        `Ji ${customerName || "Customer"} ji! 🌿 Aapka order details note kar liya gaya hai:\n\n${summary}\n*Total Amount:* ₹${total.toLocaleString("en-IN")}\n📍 *Delivery Address:* ${address}\n\n` +
-        `Kya main aapka yeh order confirm kar doon? (Reply *OK* ya *Haan ji* karein)`,
+      replyText: formatOrderConfirmationSummary({
+        customerName,
+        items: extractedItems,
+        total,
+        deliveryAddress: address,
+      }),
     };
   }
 

@@ -363,6 +363,7 @@ export async function POST(req: Request) {
           items: persistedOrder.items,
           totalPaise: persistedOrder.totalPaise,
           paymentStatus: persistedOrder.paymentStatus,
+          paymentMethod: persistedOrder.paymentMethod,
           shippingPaise: persistedOrder.shippingPaise,
           discountPaise: persistedOrder.discountPaise,
         });

@@ -3,7 +3,7 @@ import {
   validateStorefrontOrder,
   findExistingStorefrontOrder,
   processStorefrontOrder,
-  StorefrontOrderPayload,
+  type StorefrontOrderPayload,
 } from "../../../../../backend/lib/storefront-order-service.server.ts";
 
 export const dynamic = "force-dynamic";

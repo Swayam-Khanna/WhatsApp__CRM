@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server.js";
 import { getDatabase } from "../../../../lib/mongodb.ts";
 import {
   getStoredNotifications,

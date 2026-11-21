@@ -4372,7 +4372,7 @@ export default function PrajnaaMasterCrmApp() {
     // 2. Orders created from WhatsApp Inbox in unifiedOrders
     const orderNotifs = unifiedOrders.filter((o) => {
       const isWhatsApp =
-        String(o.source || "").toLowerCase().includes("whatsapp") ||
+        String((o as any).source || (o as any).channel || "").toLowerCase().includes("whatsapp") ||
         (o as any).channel === "whatsapp_inbox";
       const num = String(o.orderNumber || o.id || "").replace("#", "");
       return isWhatsApp && !readNotifIds.has(num) && !readNotifIds.has(`#${num}`);

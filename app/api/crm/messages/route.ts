@@ -23,6 +23,14 @@ import {
   isContactDeleted,
   getStoreUpdateTimestamp,
 } from "../../../../backend/lib/crm-store.server.ts";
+import {
+  isOutboundDuplicate,
+  recordOutboundDispatch,
+  claimMessageForProcessing,
+  markMessageReplySent,
+  markMessageReplyFailed,
+  isMessageAlreadyReplied,
+} from "../../../../backend/lib/message-lock.server.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -278,10 +286,13 @@ export async function POST(req: NextRequest) {
         reqHost: host,
       });
 
+      const msgId = body.id || `msg_cust_${Date.now()}`;
+      const claim = await claimMessageForProcessing(msgId, { fromPhone: to, text });
+
       const resolvedName = (botResult as any)?.updatedCustomerName || customerName || "Customer";
 
       const customerMsgRecord = {
-        id: `msg_cust_${Date.now()}`,
+        id: msgId,
         direction: "inbound",
         sender: "customer",
         from: to,
@@ -336,9 +347,19 @@ export async function POST(req: NextRequest) {
       }
 
       let autoReplyRecord: any = null;
-      if (botResult && botResult.shouldSend && botResult.replyText) {
+      if (claim.claimed && botResult && botResult.shouldSend && botResult.replyText) {
         const autoReplyText = botResult.replyText;
         const replyResult = await sendWhatsAppTextMessage({ to, text: autoReplyText });
+
+        if (replyResult.success) {
+          await markMessageReplySent(msgId, {
+            replyMessageId: replyResult.messageId,
+            replyText: autoReplyText,
+            mode: replyResult.mode,
+          });
+        } else {
+          await markMessageReplyFailed(msgId, replyResult.error || "Failed to dispatch auto reply");
+        }
 
         autoReplyRecord = {
           id: replyResult.messageId || `msg_auto_${Date.now()}`,
@@ -423,13 +444,30 @@ export async function POST(req: NextRequest) {
       setHumanAgentHandoff(cleanTo, "CRM Staff Desk");
     } catch {}
 
+    // Debounce duplicate outbound messages within 5 seconds
+    if (isOutboundDuplicate(cleanTo, text, 5000)) {
+      console.log(`[CRM Messages] Debounce: Outbound message to ${cleanTo} already dispatched within 5s. Skipping duplicate.`);
+      const storedMsgs = getStoredMessages();
+      const recent = storedMsgs.find(
+        (m: any) =>
+          m.direction === "outbound" &&
+          (m.to || "").replace(/\D/g, "") === cleanTo
+      );
+      return NextResponse.json({
+        success: true,
+        result: { success: true, messageId: recent?.id, mode: "deduped" },
+        messageRecord: recent,
+        storage: "deduped",
+      });
+    }
+
     const storedMsgs = getStoredMessages();
     const recentDuplicate = storedMsgs.find(
       (m: any) =>
         m.direction === "outbound" &&
         (m.to || "").replace(/\D/g, "") === cleanTo &&
         (m.text || "").trim() === text.trim() &&
-        Date.now() - new Date(m.createdAt || m.timestamp || 0).getTime() < 3000
+        Date.now() - new Date(m.createdAt || m.timestamp || 0).getTime() < 5000
     );
     if (recentDuplicate) {
       return NextResponse.json({
@@ -454,6 +492,8 @@ export async function POST(req: NextRequest) {
     } else {
       result = await sendWhatsAppTextMessage({ to, text });
     }
+
+    recordOutboundDispatch(cleanTo, text, result.messageId);
 
     const messageRecord = {
       id: result.messageId || `msg_${Date.now()}`,

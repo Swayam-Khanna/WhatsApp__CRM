@@ -390,37 +390,56 @@ export function buildItemizedCrmOrderConfirmationMessage(order: {
   }>;
   totalPaise: number;
   paymentStatus: string;
+  paymentMethod?: string;
   shippingPaise?: number;
   discountPaise?: number;
 }): string {
   const formatInr = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN")}`;
-  const isPaid = order.paymentStatus === "collected" || order.paymentStatus === "paid";
-  const payStatus = isPaid ? "Paid" : "Pending";
+  const isPaid =
+    order.paymentStatus === "collected" ||
+    order.paymentStatus === "paid" ||
+    order.paymentStatus === "success";
+  const displayPaymentStatus = isPaid ? "Paid" : "Pending (Cash on Delivery)";
+  const rawMethod = (order.paymentMethod || "COD").toLowerCase();
+  const displayPaymentMethod =
+    rawMethod.includes("online") || rawMethod.includes("prepaid") || rawMethod.includes("razorpay") || rawMethod.includes("cashfree")
+      ? "Online Payment"
+      : rawMethod.includes("upi")
+      ? "UPI"
+      : "Cash on Delivery";
+
+  const itemsList = (order.items || []).map((it, idx) => {
+    const unitPrice = formatInr(it.unitPricePaise);
+    const lineTotal = it.totalPaise ? formatInr(it.totalPaise) : formatInr(it.unitPricePaise * it.quantity);
+    const variantSuffix = it.variantName && it.variantName !== "Standard Pack" ? ` (${it.variantName})` : "";
+    if (it.quantity > 1) {
+      return `${idx + 1}. ${it.productName}${variantSuffix}\n   Quantity: ${it.quantity}\n   Price: ${unitPrice} each\n   Total: ${lineTotal}`;
+    }
+    return `${idx + 1}. ${it.productName}${variantSuffix}\n   Quantity: ${it.quantity}\n   Price: ${unitPrice}`;
+  }).join("\n\n");
 
   const lines = [
-    `Namaste ${order.customerName} ji! 🌿`,
-    `Aapka order successfully receive ho gaya hai.`,
-    `Order No.: #${order.orderNumber}`,
+    `Namaste ${order.customerName} ji! 🙏`,
+    ``,
+    `Thank you for ordering from Prajnaa Market.`,
+    ``,
+    `Your order has been successfully received!`,
+    ``,
+    `Order ID: ${order.orderNumber}`,
+    ``,
+    `Your Order Details:`,
+    ``,
+    itemsList,
+    ``,
+    `Total Order Amount: ${formatInr(order.totalPaise)}`,
+    ``,
+    `Payment Method: ${displayPaymentMethod}`,
+    `Payment Status: ${displayPaymentStatus}`,
+    ``,
+    `Thank you for shopping with Prajnaa Market! ❤️`,
+    ``,
+    `Our team will process your order and share further updates.`,
   ];
-
-  if (order.items && order.items.length > 0) {
-    order.items.forEach((it) => {
-      const lineTotal = it.totalPaise ? formatInr(it.totalPaise) : formatInr(it.unitPricePaise * it.quantity);
-      lines.push(`${it.productName}${it.variantName ? ` (${it.variantName})` : ""} × ${it.quantity} — ${lineTotal}`);
-    });
-  }
-
-  if (order.discountPaise && order.discountPaise > 0) {
-    lines.push(`Discount Given: -${formatInr(order.discountPaise)}`);
-  }
-  if (order.shippingPaise !== undefined && order.shippingPaise > 0) {
-    lines.push(`Delivery Charges: ${formatInr(order.shippingPaise)}`);
-  }
-
-  lines.push(`Order Total: ${formatInr(order.totalPaise)}`);
-  lines.push(`Payment Status: ${payStatus}`);
-  lines.push(`Dispatch mein 2–3 din lagte hain.`);
-  lines.push(`*Team Prajnaa Market* 🌿`);
 
   return lines.join("\n");
 }

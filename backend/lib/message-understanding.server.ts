@@ -9,7 +9,7 @@
  * 5. Conversational context & multi-turn memory resolution
  */
 
-import { LiveCatalogueItem, LiveProductVariant, ConversationContext } from "./smart-assistant.server";
+import type { LiveCatalogueItem, LiveProductVariant, ConversationContext } from "./smart-assistant.server.ts";
 
 export type SupportedLanguage = "en" | "hinglish" | "hi";
 
