@@ -28,6 +28,9 @@ export interface InboundWhatsAppMessage {
   type: string;
   mediaId?: string;
   mimeType?: string;
+  filename?: string;
+  location?: any;
+  contacts?: any;
   businessPhoneNumberId?: string;
 }
 
@@ -1252,6 +1255,9 @@ export function parseInboundWebhookPayload(payload: any): {
             let textContent = "";
             let mediaId: string | undefined = undefined;
             let mimeType: string | undefined = undefined;
+            let filename: string | undefined = undefined;
+            let locationData: any = undefined;
+            let contactsData: any = undefined;
 
             if (msg.type === "text") {
               textContent = msg.text?.body || "";
@@ -1270,18 +1276,22 @@ export function parseInboundWebhookPayload(payload: any): {
             } else if (msg.type === "document") {
               mediaId = msg.document?.id;
               mimeType = msg.document?.mime_type;
+              filename = msg.document?.filename;
               textContent = msg.document?.filename || msg.document?.caption || "[Document Attachment]";
             } else if (msg.type === "audio" || msg.type === "voice") {
               mediaId = msg.audio?.id || msg.voice?.id;
               mimeType = msg.audio?.mime_type || msg.voice?.mime_type;
               textContent = "[Voice Note / Audio]";
             } else if (msg.type === "location") {
+              locationData = msg.location;
               textContent = msg.location?.name || msg.location?.address || (msg.location?.latitude ? `[Location: ${msg.location.latitude}, ${msg.location.longitude}]` : "[Location Shared]");
             } else if (msg.type === "contacts") {
+              contactsData = msg.contacts;
               const cName = msg.contacts?.[0]?.name?.formatted_name || msg.contacts?.[0]?.phones?.[0]?.phone || "Contact";
               textContent = `[Contact Shared: ${cName}]`;
             } else if (msg.type === "sticker") {
               mediaId = msg.sticker?.id;
+              mimeType = msg.sticker?.mime_type || "image/webp";
               textContent = "[Sticker]";
             } else if (msg.type === "reaction") {
               textContent = `[Reaction: ${msg.reaction?.emoji || "👍"}]`;
@@ -1313,6 +1323,9 @@ export function parseInboundWebhookPayload(payload: any): {
               type: msg.type || "text",
               mediaId,
               mimeType,
+              filename,
+              location: locationData,
+              contacts: contactsData,
               businessPhoneNumberId,
             });
           }

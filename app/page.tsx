@@ -100,6 +100,18 @@ interface Message {
   mediaUrl?: string;
   mimeType?: string;
   filename?: string;
+  location?: {
+    latitude?: number;
+    longitude?: number;
+    name?: string;
+    address?: string;
+    url?: string;
+  };
+  contacts?: Array<{
+    name?: { formatted_name?: string; first_name?: string; last_name?: string };
+    phones?: Array<{ phone?: string; type?: string }>;
+    emails?: Array<{ email?: string; type?: string }>;
+  }>;
 }
 
 // Resolves proper absolute catalogue URL for client and chat redirects
@@ -2365,6 +2377,8 @@ export default function PrajnaaMasterCrmApp() {
                     mediaUrl: dbM.mediaUrl,
                     mimeType: dbM.mimeType,
                     filename: dbM.filename,
+                    location: dbM.location,
+                    contacts: dbM.contacts,
                   });
                 }
               });
@@ -3431,6 +3445,46 @@ export default function PrajnaaMasterCrmApp() {
     }));
 
     toast.success("Prajnaa UPI QR Card sent to customer!");
+  };
+
+  // Handle Send Prajnaa Store / Farm Location to Chat
+  const handleSendStoreLocation = () => {
+    if (!currentCustomer || currentCustomer.id === DEFAULT_STORE_DESK.id) {
+      toast.info("Select a customer conversation first to send store location.");
+      return;
+    }
+    const locMsg: Message = {
+      id: `msg_loc_${Date.now()}`,
+      sender: "business",
+      text: "📍 Prajnaa Market & Organic Farms Location: Seva Niketan, Ward No.2, Near ITI, Solan, Himachal Pradesh 173212 [Location: 30.9045, 77.0967]",
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      status: "sent",
+      type: "location",
+      location: {
+        name: "Prajnaa Market & Organic Farms",
+        address: "Seva Niketan, Ward No.2, Near ITI, Solan, Himachal Pradesh 173212",
+        latitude: 30.9045,
+        longitude: 77.0967,
+      },
+    };
+
+    setMessagesMap((prev) => ({
+      ...prev,
+      [selectedCustomerId]: [...(prev[selectedCustomerId] || []), locMsg],
+    }));
+
+    if (currentCustomer?.phone) {
+      fetch("/api/crm/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          to: currentCustomer.phone,
+          text: "📍 Prajnaa Market & Organic Farms Location: Seva Niketan, Ward No.2, Near ITI, Solan, Himachal Pradesh 173212 (https://maps.google.com/?q=30.9045,77.0967)",
+        }),
+      }).catch(console.error);
+    }
+
+    toast.success("Store location card shared with customer!");
   };
 
   // 1-Click: Mark Payment as Paid / Payment Received & Send Official WhatsApp Receipt
@@ -7352,15 +7406,51 @@ export default function PrajnaaMasterCrmApp() {
 
                     if (!msg.isQr) {
                       const isImage = msg.type === "image" || (msg.mimeType && msg.mimeType.startsWith("image/"));
+                      const isSticker = msg.type === "sticker";
                       const isVideo = msg.type === "video" || (msg.mimeType && msg.mimeType.startsWith("video/"));
-                      const isAudio = msg.type === "audio" || msg.type === "voice" || (msg.mimeType && msg.mimeType.startsWith("audio/"));
-                      const isDoc = msg.type === "document" || (msg.mimeType && (msg.mimeType.includes("pdf") || msg.mimeType.includes("document") || msg.mimeType.includes("sheet") || msg.mimeType.includes("text")));
+                      const isAudio = msg.type === "audio" || msg.type === "voice" || (msg.mimeType && (msg.mimeType.startsWith("audio/") || msg.mimeType.includes("ogg") || msg.mimeType.includes("opus")));
+                      const isDoc = msg.type === "document" || (msg.mimeType && (msg.mimeType.includes("pdf") || msg.mimeType.includes("document") || msg.mimeType.includes("sheet") || msg.mimeType.includes("text") || msg.mimeType.includes("msword") || msg.mimeType.includes("presentation") || msg.mimeType.includes("zip") || msg.mimeType.includes("csv")));
+                      const isLocation = msg.type === "location" || Boolean(msg.location) || (msg.text && (msg.text.includes("[Location:") || msg.text.includes("[Location Shared]")));
+                      const isContact = msg.type === "contacts" || Boolean(msg.contacts && msg.contacts.length > 0) || (msg.text && msg.text.includes("[Contact Shared:"));
                       const mediaSrc = msg.mediaUrl || (msg.mediaId ? `/api/whatsapp/media/${msg.mediaId}` : "");
+
+                      // Document formatting helpers
+                      const docFileName = msg.filename || (msg.text && !msg.text.startsWith("[") ? msg.text : "Document");
+                      const docExt = (docFileName.split(".").pop() || "").toLowerCase();
+                      const isPdf = docExt === "pdf" || (msg.mimeType && msg.mimeType.includes("pdf"));
+                      const isSpreadsheet = ["xlsx", "xls", "csv"].includes(docExt) || (msg.mimeType && (msg.mimeType.includes("sheet") || msg.mimeType.includes("csv")));
+                      const isWord = ["docx", "doc"].includes(docExt) || (msg.mimeType && msg.mimeType.includes("word"));
+                      const isArchive = ["zip", "rar", "7z", "tar", "gz"].includes(docExt) || (msg.mimeType && msg.mimeType.includes("zip"));
+
+                      // Location coordinates extraction helper
+                      let locLat = msg.location?.latitude;
+                      let locLng = msg.location?.longitude;
+                      let locName = msg.location?.name || "Shared Location";
+                      let locAddress = msg.location?.address || "";
+                      if ((!locLat || !locLng) && msg.text && msg.text.includes("[Location:")) {
+                        const mMatch = msg.text.match(/\[Location:\s*([-\d.]+)\s*,\s*([-\d.]+)\]/);
+                        if (mMatch) {
+                          locLat = parseFloat(mMatch[1]);
+                          locLng = parseFloat(mMatch[2]);
+                        }
+                      }
+                      const mapsUrl = (locLat && locLng)
+                        ? `https://www.google.com/maps/search/?api=1&query=${locLat},${locLng}`
+                        : "https://www.google.com/maps";
+
+                      // Contact helper
+                      let cContactName = msg.contacts?.[0]?.name?.formatted_name || "";
+                      let cContactPhone = msg.contacts?.[0]?.phones?.[0]?.phone || "";
+                      if (!cContactName && msg.text && msg.text.includes("[Contact Shared:")) {
+                        const cMatch = msg.text.match(/\[Contact Shared:\s*([^\]]+)\]/);
+                        if (cMatch) cContactName = cMatch[1];
+                      }
+                      const cleanContactPhone = cContactPhone.replace(/\D/g, "");
 
                       return (
                         <div key={msg.id} className={`flex ${isBusiness ? "justify-end" : "justify-start"}`}>
                           <div
-                            className={`max-w-[75%] min-w-[120px] rounded-2xl p-3 text-xs shadow-2xs space-y-1.5 relative ${
+                            className={`max-w-[85%] sm:max-w-[75%] min-w-[120px] rounded-2xl p-3 text-xs shadow-2xs space-y-1.5 relative ${
                               isBusiness ? "bg-[#DCF8C6] text-neutral-900 rounded-tr-xs" : "bg-white text-neutral-900 rounded-tl-xs"
                             }`}
                           >
@@ -7371,55 +7461,230 @@ export default function PrajnaaMasterCrmApp() {
                               </div>
                             )}
 
-                            {/* Image Attachment Preview */}
-                            {isImage && mediaSrc && (
-                              <div className="rounded-xl overflow-hidden mb-1.5 border border-black/10 shadow-xs max-w-[280px]">
+                            {/* 1. Image Attachment Preview */}
+                            {isImage && !isSticker && mediaSrc && (
+                              <div className="rounded-xl overflow-hidden mb-1.5 border border-black/10 shadow-xs max-w-[280px] bg-neutral-100 group relative">
                                 <img
                                   src={mediaSrc}
                                   alt={msg.text || "WhatsApp Image"}
-                                  className="w-full h-auto max-h-72 object-cover cursor-pointer hover:opacity-95 transition bg-neutral-100"
-                                  onClick={() => setSelectedLightboxMedia({ url: mediaSrc, type: "image", title: msg.text || "Photo" })}
+                                  className="w-full h-auto max-h-72 object-cover cursor-pointer hover:opacity-95 transition"
+                                  onClick={() => setSelectedLightboxMedia({ url: mediaSrc, type: "image", title: msg.filename || msg.text || "Photo" })}
                                 />
+                                <div
+                                  onClick={() => setSelectedLightboxMedia({ url: mediaSrc, type: "image", title: msg.filename || msg.text || "Photo" })}
+                                  className="absolute bottom-2 right-2 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity bg-black/60 backdrop-blur-xs px-2.5 py-1 rounded-full text-white text-[10px] font-medium cursor-pointer"
+                                >
+                                  <Eye className="h-3 w-3" />
+                                  <span>View</span>
+                                </div>
                               </div>
                             )}
 
-                            {/* Video Attachment Preview */}
+                            {/* 2. Sticker Attachment */}
+                            {isSticker && mediaSrc && (
+                              <div
+                                onClick={() => setSelectedLightboxMedia({ url: mediaSrc, type: "sticker", title: "WhatsApp Sticker" })}
+                                className="w-28 h-28 p-1 mb-1 relative group cursor-pointer"
+                                title="Click to view sticker"
+                              >
+                                <img
+                                  src={mediaSrc}
+                                  alt="Sticker"
+                                  className="w-full h-full object-contain filter drop-shadow-md hover:scale-105 transition-transform"
+                                />
+                                <span className="text-[9px] text-neutral-400 font-semibold block text-center mt-1">Sticker</span>
+                              </div>
+                            )}
+
+                            {/* 3. Video Attachment Preview */}
                             {isVideo && mediaSrc && (
-                              <div className="rounded-xl overflow-hidden mb-1.5 border border-black/10 max-w-[280px]">
+                              <div className="rounded-xl overflow-hidden mb-1.5 border border-black/10 max-w-[290px] bg-black relative group">
                                 <video
                                   src={mediaSrc}
                                   controls
+                                  playsInline
+                                  preload="metadata"
                                   className="w-full h-auto max-h-72 rounded-lg bg-black"
                                 />
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedLightboxMedia({ url: mediaSrc, type: "video", title: msg.filename || msg.text || "Video" })}
+                                  className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/60 hover:bg-black/80 text-white text-[10px] flex items-center gap-1 transition cursor-pointer"
+                                  title="View fullscreen"
+                                >
+                                  <Eye className="h-3 w-3" />
+                                  <span>Expand</span>
+                                </button>
                               </div>
                             )}
 
-                            {/* Audio / Voice Note */}
+                            {/* 4. Audio / Voice Note */}
                             {isAudio && mediaSrc && (
-                              <div className="mb-1.5 max-w-[280px]">
-                                <audio src={mediaSrc} controls className="w-full h-9" />
+                              <div className="p-2.5 rounded-xl bg-black/5 dark:bg-black/20 border border-black/10 mb-1.5 max-w-[290px] space-y-1.5">
+                                <div className="flex items-center justify-between text-[11px] font-bold text-neutral-700">
+                                  <span className="flex items-center gap-1.5 text-emerald-800">
+                                    <span>🎤</span>
+                                    <span>{msg.type === "voice" ? "Voice Note" : "Audio Message"}</span>
+                                  </span>
+                                  <a
+                                    href={mediaSrc}
+                                    download
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="p-1 hover:bg-black/10 rounded-md text-neutral-500 hover:text-neutral-800 transition"
+                                    title="Download Audio"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                  </a>
+                                </div>
+                                <audio src={mediaSrc} controls preload="metadata" className="w-full h-8" />
                               </div>
                             )}
 
-                            {/* Document Preview */}
+                            {/* 5. Document Preview (PDF, Spreadsheets, Word, Zip, Text) */}
                             {isDoc && mediaSrc && (
-                              <a
-                                href={mediaSrc}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                download
-                                className="flex items-center gap-2.5 p-2.5 bg-black/5 hover:bg-black/10 rounded-xl transition mb-1 text-xs"
-                              >
-                                <FileText className="h-5 w-5 text-emerald-600 shrink-0" />
-                                <div className="min-w-0 flex-1">
-                                  <p className="font-semibold truncate">{msg.filename || msg.text || "Document Attachment"}</p>
-                                  <span className="text-[10px] text-neutral-500">Click to view / download</span>
+                              <div className="p-2.5 bg-black/5 dark:bg-black/20 rounded-xl border border-black/10 mb-1.5 max-w-[300px] space-y-2">
+                                <div className="flex items-start gap-2.5">
+                                  <div className={`p-2 rounded-xl shrink-0 ${
+                                    isPdf ? "bg-rose-100 text-rose-700" :
+                                    isSpreadsheet ? "bg-emerald-100 text-emerald-700" :
+                                    isWord ? "bg-sky-100 text-sky-700" :
+                                    isArchive ? "bg-amber-100 text-amber-700" :
+                                    "bg-neutral-200 text-neutral-700"
+                                  }`}>
+                                    {isSpreadsheet ? <FileSpreadsheet className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="font-bold text-xs text-neutral-900 truncate" title={docFileName}>
+                                      {docFileName}
+                                    </p>
+                                    <span className="text-[10px] uppercase font-bold tracking-wider text-neutral-500">
+                                      {docExt ? `${docExt.toUpperCase()} Document` : "Document"}
+                                    </span>
+                                  </div>
                                 </div>
-                                <Download className="h-4 w-4 text-neutral-500 shrink-0" />
-                              </a>
+
+                                <div className="flex items-center gap-1.5 pt-1 border-t border-black/10">
+                                  {isPdf ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedLightboxMedia({ url: mediaSrc, type: "pdf", title: docFileName })}
+                                      className="flex-1 py-1 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 transition cursor-pointer"
+                                    >
+                                      <Eye className="h-3 w-3" />
+                                      <span>Preview PDF</span>
+                                    </button>
+                                  ) : (
+                                    <a
+                                      href={mediaSrc}
+                                      download
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="flex-1 py-1 px-2 rounded-lg bg-white hover:bg-neutral-100 text-neutral-800 text-[11px] font-semibold border border-neutral-200 flex items-center justify-center gap-1 transition shadow-2xs"
+                                    >
+                                      <Download className="h-3 w-3 text-neutral-500" />
+                                      <span>Download</span>
+                                    </a>
+                                  )}
+                                  <a
+                                    href={mediaSrc}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    download={!isPdf}
+                                    className="p-1.5 rounded-lg hover:bg-black/10 text-neutral-600 transition cursor-pointer"
+                                    title="Open in new window"
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                  </a>
+                                </div>
+                              </div>
                             )}
 
-                            {(!isImage && !isVideo && !isDoc) || (msg.text && !msg.text.startsWith("[Image Attachment]") && !msg.text.startsWith("[Video Attachment]")) ? (
+                            {/* 6. Location Attachment Card */}
+                            {isLocation && (
+                              <div className="p-3 bg-emerald-50/90 rounded-xl border border-emerald-200/80 mb-1.5 max-w-[290px] space-y-2">
+                                <div className="flex items-start gap-2.5">
+                                  <div className="p-2 rounded-xl bg-emerald-100 text-emerald-800 shrink-0">
+                                    <MapPin className="h-5 w-5" />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <h6 className="font-bold text-xs text-emerald-950 leading-snug truncate">
+                                      {locName}
+                                    </h6>
+                                    {locAddress && (
+                                      <p className="text-[11px] text-neutral-600 truncate mt-0.5">{locAddress}</p>
+                                    )}
+                                    {locLat && locLng && (
+                                      <p className="text-[10px] font-mono text-neutral-500 mt-0.5">
+                                        {locLat.toFixed(4)}°, {locLng.toFixed(4)}°
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                                <a
+                                  href={mapsUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="w-full py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition shadow-2xs"
+                                >
+                                  <MapPin className="h-3.5 w-3.5" />
+                                  <span>Open in Google Maps</span>
+                                  <ExternalLink className="h-3 w-3 opacity-80" />
+                                </a>
+                              </div>
+                            )}
+
+                            {/* 7. Contact Shared Card */}
+                            {isContact && (
+                              <div className="p-3 bg-neutral-50 rounded-xl border border-neutral-200/80 mb-1.5 max-w-[280px] space-y-2.5">
+                                <div className="flex items-center gap-2.5">
+                                  <div className="h-9 w-9 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xs shrink-0">
+                                    {cContactName ? cContactName.slice(0, 2).toUpperCase() : "👤"}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <h6 className="font-bold text-xs text-neutral-900 truncate">
+                                      {cContactName || "Shared Contact"}
+                                    </h6>
+                                    <p className="text-[11px] font-mono text-neutral-500 truncate">
+                                      {cContactPhone || "WhatsApp Contact"}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 pt-1 border-t border-neutral-200">
+                                  {cleanContactPhone && (
+                                    <a
+                                      href={`https://wa.me/${cleanContactPhone}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="flex-1 py-1 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 transition"
+                                    >
+                                      <span>💬 Chat</span>
+                                    </a>
+                                  )}
+                                  {cContactPhone && (
+                                    <a
+                                      href={`tel:${cContactPhone}`}
+                                      className="py-1 px-2.5 rounded-lg bg-white hover:bg-neutral-100 text-neutral-700 text-[11px] font-semibold border border-neutral-200 flex items-center gap-1 transition"
+                                    >
+                                      <Phone className="h-3 w-3" />
+                                      <span>Call</span>
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Message Text / Captions */}
+                            {(!isImage && !isVideo && !isDoc && !isLocation && !isContact) ||
+                            (msg.text &&
+                              !msg.text.startsWith("[Image Attachment]") &&
+                              !msg.text.startsWith("[Video Attachment]") &&
+                              !msg.text.startsWith("[Document Attachment]") &&
+                              !msg.text.startsWith("[Voice Note") &&
+                              !msg.text.startsWith("[Sticker]") &&
+                              !msg.text.startsWith("[Location") &&
+                              !msg.text.startsWith("[Contact Shared") &&
+                              !msg.text.startsWith("[Interactive")) ? (
                               renderMessageContentWithLinks(msg.text)
                             ) : null}
 
@@ -7848,6 +8113,10 @@ export default function PrajnaaMasterCrmApp() {
                         ) : (
                           <video src={uploadPreviewUrl} className="h-10 w-10 object-cover rounded-lg border border-emerald-300 bg-black" />
                         )
+                      ) : selectedUploadFile.type.startsWith("audio/") ? (
+                        <div className="h-10 w-10 bg-emerald-200/80 rounded-lg flex items-center justify-center font-bold text-emerald-900 text-lg">
+                          🎤
+                        </div>
                       ) : (
                         <div className="h-10 w-10 bg-emerald-200/80 rounded-lg flex items-center justify-center font-bold text-emerald-900 text-lg">
                           📄
@@ -7876,14 +8145,14 @@ export default function PrajnaaMasterCrmApp() {
                   type="file"
                   ref={mediaFileInputRef}
                   onChange={handleSelectMediaFile}
-                  accept="image/*,video/*"
+                  accept="image/*,video/*,audio/*"
                   className="hidden"
                 />
                 <input
                   type="file"
                   ref={docFileInputRef}
                   onChange={handleSelectMediaFile}
-                  accept=".pdf,.doc,.docx,.xls,.xlsx,.txt"
+                  accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip"
                   className="hidden"
                 />
 
@@ -8021,6 +8290,17 @@ export default function PrajnaaMasterCrmApp() {
                         <button
                           type="button"
                           onClick={() => {
+                            handleSendStoreLocation();
+                            setShowAttachmentMenu(false);
+                          }}
+                          className="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-50 text-emerald-900 font-semibold flex items-center gap-2 cursor-pointer transition"
+                        >
+                          <MapPin className="h-3.5 w-3.5 text-emerald-600" />
+                          <span>Share Store Location</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
                             setShowCatalogQuoteMenu(true);
                             setShowAttachmentMenu(false);
                           }}
@@ -8065,30 +8345,93 @@ export default function PrajnaaMasterCrmApp() {
                   </button>
                 </form>
 
-                {/* Lightbox Modal for Photo / Video Preview */}
+                {/* Lightbox Modal for Photo / Video / PDF Document Preview */}
                 {selectedLightboxMedia && (
                   <div
-                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-in fade-in duration-150"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-3 sm:p-6 animate-in fade-in duration-150"
                     onClick={() => setSelectedLightboxMedia(null)}
                   >
-                    <div className="relative max-w-4xl max-h-[92vh] flex flex-col items-center" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedLightboxMedia(null)}
-                        className="absolute -top-10 right-0 text-white/80 hover:text-white p-1.5 rounded-full hover:bg-white/10 transition cursor-pointer"
-                        title="Close preview"
-                      >
-                        <X className="h-6 w-6" />
-                      </button>
-                      <img
-                        src={selectedLightboxMedia.url}
-                        alt="WhatsApp Media Preview"
-                        className="max-h-[82vh] w-auto rounded-2xl object-contain shadow-2xl border border-white/10 bg-neutral-900"
-                      />
-                      {selectedLightboxMedia.title && selectedLightboxMedia.title !== "Photo" && (
-                        <p className="text-white text-xs text-center mt-3 bg-black/60 backdrop-blur-xs px-4 py-1.5 rounded-full max-w-lg">
-                          {selectedLightboxMedia.title}
-                        </p>
+                    <div className="relative max-w-5xl w-full max-h-[94vh] flex flex-col items-center" onClick={(e) => e.stopPropagation()}>
+                      {/* Top Control Bar */}
+                      <div className="w-full flex items-center justify-between pb-3 px-1 text-white">
+                        <div className="flex items-center gap-2 truncate max-w-md">
+                          <span className="text-lg">
+                            {selectedLightboxMedia.type === "video"
+                              ? "🎬"
+                              : selectedLightboxMedia.type === "pdf"
+                              ? "📑"
+                              : selectedLightboxMedia.type === "document"
+                              ? "📄"
+                              : selectedLightboxMedia.type === "sticker"
+                              ? "🌟"
+                              : "🖼️"}
+                          </span>
+                          <p className="text-xs sm:text-sm font-semibold truncate">
+                            {selectedLightboxMedia.title || "WhatsApp Attachment Preview"}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <a
+                            href={selectedLightboxMedia.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            download
+                            className="p-1.5 sm:px-3 sm:py-1 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-medium flex items-center gap-1.5 transition cursor-pointer"
+                            title="Download file"
+                          >
+                            <Download className="h-4 w-4" />
+                            <span className="hidden sm:inline">Download</span>
+                          </a>
+                          <a
+                            href={selectedLightboxMedia.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 sm:px-3 sm:py-1 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-medium flex items-center gap-1.5 transition cursor-pointer"
+                            title="Open in new window"
+                          >
+                            <ExternalLink className="h-4 w-4" />
+                            <span className="hidden sm:inline">Open in Tab</span>
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedLightboxMedia(null)}
+                            className="p-1.5 rounded-full hover:bg-white/20 text-white transition cursor-pointer ml-1"
+                            title="Close preview"
+                          >
+                            <X className="h-5 w-5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Content Viewer based on Type */}
+                      {selectedLightboxMedia.type === "video" ? (
+                        <div className="w-full flex items-center justify-center max-h-[82vh] rounded-2xl overflow-hidden bg-black shadow-2xl">
+                          <video
+                            src={selectedLightboxMedia.url}
+                            controls
+                            autoPlay
+                            playsInline
+                            className="max-h-[80vh] max-w-full rounded-xl"
+                          />
+                        </div>
+                      ) : selectedLightboxMedia.type === "pdf" ? (
+                        <div className="w-full h-[82vh] rounded-2xl overflow-hidden bg-white shadow-2xl border border-white/10 flex flex-col">
+                          <iframe
+                            src={`${selectedLightboxMedia.url}#toolbar=1`}
+                            title={selectedLightboxMedia.title || "PDF Document"}
+                            className="w-full h-full border-0"
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center justify-center max-h-[82vh]">
+                          <img
+                            src={selectedLightboxMedia.url}
+                            alt={selectedLightboxMedia.title || "WhatsApp Media"}
+                            className={`max-h-[80vh] w-auto max-w-full rounded-2xl object-contain shadow-2xl border border-white/10 ${
+                              selectedLightboxMedia.type === "sticker" ? "bg-transparent p-4" : "bg-neutral-900"
+                            }`}
+                          />
+                        </div>
                       )}
                     </div>
                   </div>

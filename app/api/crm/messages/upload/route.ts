@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { uploadWhatsAppMedia, sendWhatsAppMediaMessage } from "../../../../../backend/lib/whatsapp.server.ts";
+import { saveStoredMessage } from "../../../../../backend/lib/crm-store.server.ts";
 import { getDatabase } from "../../../../../lib/mongodb.ts";
 
 export const dynamic = "force-dynamic";
@@ -86,6 +87,7 @@ export async function POST(req: NextRequest) {
       globalThis.__globalWhatsAppFeed = [];
     }
     globalThis.__globalWhatsAppFeed.unshift(messageRecord);
+    saveStoredMessage(messageRecord);
 
     // 4. Persist to PostgreSQL (Primary)
     try {
