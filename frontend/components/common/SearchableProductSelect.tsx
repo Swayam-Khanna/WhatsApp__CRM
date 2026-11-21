@@ -103,8 +103,8 @@ export const SearchableProductSelect: React.FC<SearchableProductSelectProps> = (
       .map((item) => item.product);
   }, [products, searchQuery]);
 
-  // Compute ghost autocomplete suggestion text (e.g. writing "alm" suggests "ond" -> "Almonds")
-  const ghostSuggestion = useMemo(() => {
+  // Compute ghost autocomplete continuation (e.g. writing "alm" -> "onds" appears seamlessly)
+  const ghostSuffix = useMemo(() => {
     if (!searchQuery.trim() || filteredProducts.length === 0) return "";
     const q = searchQuery.toLowerCase().trim();
     const topProd = filteredProducts[0];
@@ -112,11 +112,12 @@ export const SearchableProductSelect: React.FC<SearchableProductSelectProps> = (
     const matchedWord = words.find((w) => w.toLowerCase().startsWith(q));
 
     if (matchedWord) {
-      const suffix = matchedWord.slice(q.length);
-      return suffix ? `${suffix} (Tab to select ${topProd.name})` : ` — ${topProd.name}`;
+      return matchedWord.slice(q.length);
     }
-
-    return ` — ${topProd.name}`;
+    if (topProd.name.toLowerCase().startsWith(q)) {
+      return topProd.name.slice(q.length);
+    }
+    return "";
   }, [searchQuery, filteredProducts]);
 
   // Reset highlight on query change
@@ -161,6 +162,9 @@ export const SearchableProductSelect: React.FC<SearchableProductSelectProps> = (
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setHighlightedIndex((prev) => (prev - 1 + filteredProducts.length) % filteredProducts.length);
+    } else if (e.key === "ArrowRight" && searchInputRef.current?.selectionStart === searchQuery.length && ghostSuffix) {
+      e.preventDefault();
+      setSearchQuery(searchQuery + ghostSuffix);
     } else if (e.key === "Enter" || e.key === "Tab") {
       // Auto-select on Enter or Tab!
       e.preventDefault();
@@ -234,13 +238,13 @@ export const SearchableProductSelect: React.FC<SearchableProductSelectProps> = (
                 className="w-full pl-8 pr-7 py-2 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 font-medium z-10"
               />
 
-              {/* Ghost autocomplete suffix hint */}
-              {ghostSuggestion && (
-                <div className="absolute left-8 pointer-events-none text-xs text-neutral-400 dark:text-slate-500 select-none flex items-center gap-1 z-0 overflow-hidden whitespace-nowrap">
+              {/* Ghost autocomplete suffix: renders cleanly right after the typed query */}
+              {ghostSuffix && (
+                <div className="absolute left-8 inset-y-0 pointer-events-none text-xs flex items-center z-0 overflow-hidden whitespace-pre font-medium">
                   <span className="opacity-0">{searchQuery}</span>
-                  <span className="text-emerald-600/70 dark:text-emerald-400/60 font-semibold flex items-center gap-1">
-                    <Sparkles className="h-3 w-3 inline text-amber-500" />
-                    {ghostSuggestion}
+                  <span className="text-neutral-400 dark:text-slate-500 font-medium">{ghostSuffix}</span>
+                  <span className="ml-2 text-[9px] text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-1 py-0.5 rounded border border-emerald-200/60 dark:border-emerald-800/40 font-semibold">
+                    Tab ⇥ or ➔
                   </span>
                 </div>
               )}

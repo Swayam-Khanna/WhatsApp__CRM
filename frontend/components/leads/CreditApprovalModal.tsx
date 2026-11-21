@@ -26,7 +26,7 @@ export const CreditApprovalModal: React.FC<CreditApprovalModalProps> = ({
 }) => {
   const isAuthorized = currentRole === "Store Admin" || currentRole === "Sales Manager";
 
-  const [approvedLimit, setApprovedLimit] = useState<number>(
+  const [approvedLimit, setApprovedLimit] = useState<number | "">(
     lead.requestedCreditLimitPaise ? lead.requestedCreditLimitPaise / 100 : 50000
   );
   const [approvedPeriod, setApprovedPeriod] = useState<number>(
@@ -54,7 +54,7 @@ export const CreditApprovalModal: React.FC<CreditApprovalModalProps> = ({
     try {
       const res = await leadsService.recordCreditApproval(lead.businessAccountId, {
         leadId: lead.id,
-        approvedCreditLimitPaise: approvedLimit * 100,
+        approvedCreditLimitPaise: (Number(approvedLimit) || 0) * 100,
         approvedPeriodDays: approvedPeriod,
         status,
         decisionNotes,
@@ -163,8 +163,21 @@ export const CreditApprovalModal: React.FC<CreditApprovalModalProps> = ({
                   type="number"
                   min="0"
                   step="1000"
-                  value={approvedLimit}
-                  onChange={(e) => setApprovedLimit(Math.max(0, parseFloat(e.target.value) || 0))}
+                  value={approvedLimit === "" ? "" : approvedLimit}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "") {
+                      setApprovedLimit("");
+                    } else {
+                      const num = parseFloat(val);
+                      setApprovedLimit(isNaN(num) ? "" : Math.max(0, num));
+                    }
+                  }}
+                  onBlur={() => {
+                    if (approvedLimit === "" || (typeof approvedLimit === "number" && approvedLimit < 0)) {
+                      setApprovedLimit(0);
+                    }
+                  }}
                   required
                   className="w-full p-2.5 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono font-bold"
                 />

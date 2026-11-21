@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
-import { X, Building2, User, ShoppingBag, ShieldAlert, Sparkles, Calendar, Clock, Tag, Percent } from "lucide-react";
+import { X, Building2, User, ShoppingBag, ShieldAlert, Sparkles, Calendar, Clock, Tag, Percent, Plus, Trash2 } from "lucide-react";
 import { leadsService, BusinessModel, LeadPriority } from "@/lib/services/leadsService";
 import { toast } from "sonner";
 import { SearchableProductSelect } from "@/components/common/SearchableProductSelect";
@@ -58,37 +58,109 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
   const [nextFollowUpAt, setNextFollowUpAt] = useState("");
   const [notes, setNotes] = useState("");
 
-  // Product items & pricing
-  const [selectedProductId, setSelectedProductId] = useState(products[0]?.id || "");
-  const [selectedQty, setSelectedQty] = useState(1);
-  const [selectedUnit, setSelectedUnit] = useState<string>("kg");
-  const [discountAmount, setDiscountAmount] = useState<number | "">("");
-  const [discountedPrice, setDiscountedPrice] = useState<number | "">("");
-
-  // Current product info
-  const selectedProduct = useMemo(
-    () => products.find((p) => p.id === selectedProductId) || products[0],
-    [products, selectedProductId]
-  );
-
-  const basePrice = selectedProduct?.price || 0;
-
-  // Effective price per unit (after discount)
-  const effectiveUnitPrice = useMemo(() => {
-    if (discountedPrice !== "" && Number(discountedPrice) >= 0) {
-      return Number(discountedPrice);
+  const getDefaultUnit = (pName: string) => {
+    const n = (pName || "").toLowerCase();
+    if (
+      n.includes("honey") ||
+      n.includes("walnut") ||
+      n.includes("almond") ||
+      n.includes("apricot") ||
+      n.includes("turmeric") ||
+      n.includes("salt") ||
+      n.includes("atta") ||
+      n.includes("oil")
+    ) {
+      return "kg";
     }
-    if (discountAmount !== "" && Number(discountAmount) > 0) {
-      return Math.max(0, basePrice - Number(discountAmount));
-    }
-    return basePrice;
-  }, [basePrice, discountedPrice, discountAmount]);
+    return "units";
+  };
 
-  // Automatically calculate Estimated Value
+  // Multi-Product items & pricing state
+  const [leadItems, setLeadItems] = useState<
+    Array<{
+      id: string;
+      productId: string;
+      productName: string;
+      quantity: number | "";
+      unit: string;
+      basePrice: number;
+      discountedPrice: number | "";
+      discountAmount: number | "";
+    }>
+  >(() => {
+    const p = products[0];
+    return [
+      {
+        id: `lead_item_${Date.now()}_1`,
+        productId: p?.id || "",
+        productName: p?.name || "",
+        quantity: 1,
+        unit: getDefaultUnit(p?.name || ""),
+        basePrice: p?.price || 0,
+        discountedPrice: "",
+        discountAmount: "",
+      },
+    ];
+  });
+
+  const handleAddProduct = () => {
+    const p = products[leadItems.length % products.length] || products[0];
+    setLeadItems((prev) => [
+      ...prev,
+      {
+        id: `lead_item_${Date.now()}_${prev.length + 1}`,
+        productId: p?.id || "",
+        productName: p?.name || "",
+        quantity: 1,
+        unit: getDefaultUnit(p?.name || ""),
+        basePrice: p?.price || 0,
+        discountedPrice: "",
+        discountAmount: "",
+      },
+    ]);
+  };
+
+  const handleRemoveProduct = (index: number) => {
+    if (leadItems.length <= 1) return;
+    setLeadItems((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const handleUpdateItem = (
+    index: number,
+    updates: Partial<{
+      productId: string;
+      productName: string;
+      quantity: number | "";
+      unit: string;
+      basePrice: number;
+      discountedPrice: number | "";
+      discountAmount: number | "";
+    }>
+  ) => {
+    setLeadItems((prev) => {
+      const copy = [...prev];
+      copy[index] = { ...copy[index], ...updates };
+      return copy;
+    });
+  };
+
+  // Automatically calculate Combined Estimated Value for all products
+  const totalCalculatedValue = useMemo(() => {
+    return leadItems.reduce((sum, it) => {
+      const qty = typeof it.quantity === "number" && it.quantity > 0 ? it.quantity : 1;
+      const unitPrice =
+        typeof it.discountedPrice === "number" && it.discountedPrice >= 0
+          ? it.discountedPrice
+          : it.discountAmount !== "" && Number(it.discountAmount) > 0
+          ? Math.max(0, it.basePrice - Number(it.discountAmount))
+          : it.basePrice;
+      return sum + unitPrice * qty;
+    }, 0);
+  }, [leadItems]);
+
   useEffect(() => {
-    const calc = effectiveUnitPrice * (selectedQty || 1);
-    setEstimatedValue(calc);
-  }, [effectiveUnitPrice, selectedQty]);
+    setEstimatedValue(totalCalculatedValue);
+  }, [totalCalculatedValue]);
 
   // Set quick reminder shortcut (e.g. In 1 week / 7 days)
   const handleSetQuickReminder = (days: number) => {
@@ -172,20 +244,26 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      const selectedProd = products.find((p) => p.id === selectedProductId) || products[0];
-      const items = selectedProd
-        ? [
-            {
-              productId: selectedProd.id,
-              productName: selectedProd.name,
-              quantity: selectedQty,
-              unit: selectedUnit,
-              indicativeUnitPricePaise: effectiveUnitPrice * 100,
-              indicativeTotalPaise: effectiveUnitPrice * selectedQty * 100,
-            },
-          ]
-        : [];
+      const items = leadItems.map((item) => {
+        const qty = typeof item.quantity === "number" && item.quantity > 0 ? item.quantity : 1;
+        const effectivePrice =
+          typeof item.discountedPrice === "number" && item.discountedPrice >= 0
+            ? item.discountedPrice
+            : item.discountAmount !== "" && Number(item.discountAmount) > 0
+            ? Math.max(0, item.basePrice - Number(item.discountAmount))
+            : item.basePrice;
 
+        return {
+          productId: item.productId,
+          productName: item.productName,
+          quantity: qty,
+          unit: item.unit,
+          indicativeUnitPricePaise: Math.round(effectivePrice * 100),
+          indicativeTotalPaise: Math.round(effectivePrice * qty * 100),
+        };
+      });
+
+      const totalValPaise = items.reduce((sum, it) => sum + it.indicativeTotalPaise, 0);
       const assignedOwner = teamMembers.find((m) => m.id === ownerId);
 
       const payload = {
@@ -197,7 +275,7 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
         priority,
         ownerId: ownerId || null,
         ownerName: assignedOwner?.name || null,
-        estimatedValuePaise: effectiveUnitPrice * selectedQty * 100,
+        estimatedValuePaise: typeof estimatedValue === "number" ? Math.round(estimatedValue * 100) : totalValPaise,
         nextAction: nextAction.trim() || undefined,
         nextFollowUpAt: nextFollowUpAt || undefined,
         notes: notes.trim() || undefined,
@@ -491,11 +569,71 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
               </div>
 
               {requestedPaymentTerms.includes("Credit") && (
-                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
-                  <ShieldAlert className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-                  <span>
-                    <strong>Credit Policy Notice:</strong> Requested credit terms are kept separate from approved terms. Credit can only be granted by an authorized Store Admin or Sales Manager decision.
-                  </span>
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[10px] font-semibold text-neutral-500 block mb-1">
+                        Requested Credit Limit (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1000"
+                        placeholder="e.g. 50000"
+                        value={requestedCreditLimit === "" ? "" : requestedCreditLimit}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === "") {
+                            setRequestedCreditLimit("");
+                          } else {
+                            const num = parseFloat(val);
+                            setRequestedCreditLimit(isNaN(num) ? "" : Math.max(0, num));
+                          }
+                        }}
+                        onBlur={() => {
+                          if (typeof requestedCreditLimit === "number" && requestedCreditLimit < 0) {
+                            setRequestedCreditLimit(0);
+                          }
+                        }}
+                        className="w-full p-2.5 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono font-bold focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-semibold text-neutral-500 block mb-1">
+                        Requested Credit Days
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="90"
+                        placeholder="e.g. 15 or 30"
+                        value={requestedCreditPeriod === "" ? "" : requestedCreditPeriod}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === "") {
+                            setRequestedCreditPeriod("");
+                          } else {
+                            const num = parseInt(val, 10);
+                            setRequestedCreditPeriod(isNaN(num) ? "" : Math.max(1, Math.min(90, num)));
+                          }
+                        }}
+                        onBlur={() => {
+                          if (requestedCreditPeriod === "" || (typeof requestedCreditPeriod === "number" && requestedCreditPeriod < 1)) {
+                            setRequestedCreditPeriod(15);
+                          }
+                        }}
+                        className="w-full p-2.5 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono font-bold focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <ShieldAlert className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Credit Policy Notice:</strong> Requested credit terms are kept separate from approved terms. Credit can only be granted by an authorized Store Admin or Sales Manager decision.
+                    </span>
+                  </div>
                 </div>
               )}
             </div>
@@ -545,132 +683,233 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
             </div>
           )}
 
-          {/* 5. Produce Interest, Weight/Unit, Discount & Estimated Value */}
-          <div className="bg-neutral-50/70 dark:bg-slate-900/40 p-4 rounded-2xl border border-neutral-200/80 dark:border-slate-800 space-y-3">
-            <span className="font-bold text-neutral-800 dark:text-slate-200 text-xs flex items-center gap-1.5">
-              <ShoppingBag className="h-3.5 w-3.5 text-emerald-600" /> Produce Interest, Quantity & Commercial Pricing
-            </span>
-
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
-              {/* Searchable Product Dropdown */}
-              <div className="sm:col-span-7">
-                <label className="text-[10px] font-semibold text-neutral-500 block mb-1">
-                  Primary Product Interest (Search produce)
-                </label>
-                <SearchableProductSelect
-                  products={products}
-                  selectedProductId={selectedProductId}
-                  onSelectProduct={(p) => {
-                    setSelectedProductId(p.id);
-                    if (
-                      p.name.toLowerCase().includes("honey") ||
-                      p.name.toLowerCase().includes("walnut") ||
-                      p.name.toLowerCase().includes("almond") ||
-                      p.name.toLowerCase().includes("apricot") ||
-                      p.name.toLowerCase().includes("turmeric") ||
-                      p.name.toLowerCase().includes("salt")
-                    ) {
-                      setSelectedUnit("kg");
-                    }
-                  }}
-                  placeholder="Search produce (e.g. Honey, Walnuts, Shilajit)..."
-                />
-              </div>
-
-              {/* Quantity with Weight/Unit selector */}
-              <div className="sm:col-span-5">
-                <label className="text-[10px] font-semibold text-neutral-500 block mb-1">
-                  Quantity & Unit (Weight in kg / Units)
-                </label>
-                <div className="flex gap-1.5">
-                  <input
-                    type="number"
-                    min="1"
-                    value={selectedQty}
-                    onChange={(e) => setSelectedQty(Math.max(1, parseInt(e.target.value) || 1))}
-                    className="w-20 p-2.5 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-center font-bold"
-                  />
-                  <select
-                    value={selectedUnit}
-                    onChange={(e) => setSelectedUnit(e.target.value)}
-                    className="flex-1 p-2.5 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
-                  >
-                    <option value="kg">kg (Kilograms)</option>
-                    <option value="units">units (Jars/Packs)</option>
-                    <option value="cases">cases (Wholesale)</option>
-                    <option value="boxes">boxes</option>
-                  </select>
-                </div>
-              </div>
+          {/* 5. Produce Interest, Multi-Product Items & Commercial Pricing */}
+          <div className="bg-neutral-50/70 dark:bg-slate-900/40 p-4 rounded-2xl border border-neutral-200/80 dark:border-slate-800 space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-neutral-800 dark:text-slate-200 text-xs flex items-center gap-1.5">
+                <ShoppingBag className="h-3.5 w-3.5 text-emerald-600" /> Produce Interest, Products & Pricing ({leadItems.length} {leadItems.length === 1 ? "Product" : "Products"})
+              </span>
+              <button
+                type="button"
+                onClick={handleAddProduct}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Product</span>
+              </button>
             </div>
 
-            {/* Discount & Pricing Row */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-neutral-200/60 dark:border-slate-800">
-              <div>
-                <label className="text-[10px] font-semibold text-neutral-500 block mb-1">Base Catalog Price</label>
-                <div className="p-2.5 rounded-xl bg-neutral-100 dark:bg-slate-800 border border-neutral-200 dark:border-slate-700 text-xs font-mono font-bold text-neutral-700 dark:text-slate-300">
-                  ₹{basePrice.toLocaleString("en-IN")} / {selectedUnit}
-                </div>
-              </div>
+            <div className="space-y-3.5">
+              {leadItems.map((it, idx) => {
+                const qtyNum = typeof it.quantity === "number" && it.quantity > 0 ? it.quantity : 1;
+                const effectivePrice =
+                  typeof it.discountedPrice === "number" && it.discountedPrice >= 0
+                    ? it.discountedPrice
+                    : it.discountAmount !== "" && Number(it.discountAmount) > 0
+                    ? Math.max(0, it.basePrice - Number(it.discountAmount))
+                    : it.basePrice;
+                const lineTotal = effectivePrice * qtyNum;
 
+                return (
+                  <div
+                    key={it.id}
+                    className="p-3.5 bg-white dark:bg-slate-800/80 rounded-2xl border border-neutral-200/90 dark:border-slate-700 shadow-2xs space-y-3"
+                  >
+                    <div className="flex items-center justify-between border-b border-neutral-100 dark:border-slate-700/60 pb-2">
+                      <div className="flex items-center gap-2">
+                        <span className="h-5 w-5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold flex items-center justify-center">
+                          {idx + 1}
+                        </span>
+                        <span className="font-bold text-xs text-neutral-800 dark:text-white truncate max-w-[200px] sm:max-w-xs">
+                          {it.productName || "Select Product"}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                          ₹{lineTotal.toLocaleString("en-IN")}
+                        </span>
+                        {leadItems.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveProduct(idx)}
+                            className="p-1 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
+                            title="Remove product"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                      {/* Searchable Product Dropdown */}
+                      <div className="sm:col-span-7">
+                        <label className="text-[10px] font-semibold text-neutral-500 block mb-1">
+                          Product / Produce
+                        </label>
+                        <SearchableProductSelect
+                          products={products}
+                          selectedProductId={it.productId}
+                          onSelectProduct={(p) => {
+                            handleUpdateItem(idx, {
+                              productId: p.id,
+                              productName: p.name,
+                              basePrice: p.price,
+                              unit: getDefaultUnit(p.name),
+                            });
+                          }}
+                          placeholder="Search produce (e.g. Honey, Walnuts, Shilajit)..."
+                        />
+                      </div>
+
+                      {/* Quantity with Weight/Unit selector - CLEAN TYPING, NO GLITCHES */}
+                      <div className="sm:col-span-5">
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-[10px] font-semibold text-neutral-500">Quantity</span>
+                          <span className="text-[10px] font-semibold text-neutral-500">Unit / Packaging</span>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="number"
+                            min="1"
+                            value={it.quantity === "" ? "" : it.quantity}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === "") {
+                                handleUpdateItem(idx, { quantity: "" });
+                              } else {
+                                const parsed = parseInt(val, 10);
+                                handleUpdateItem(idx, { quantity: isNaN(parsed) ? "" : parsed });
+                              }
+                            }}
+                            onBlur={() => {
+                              if (it.quantity === "" || (typeof it.quantity === "number" && it.quantity < 1)) {
+                                handleUpdateItem(idx, { quantity: 1 });
+                              }
+                            }}
+                            placeholder="1"
+                            className="w-24 sm:w-28 p-2.5 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-center font-bold focus:outline-none focus:ring-1 focus:ring-emerald-500 shrink-0"
+                          />
+                          <select
+                            value={it.unit || "kg"}
+                            onChange={(e) => handleUpdateItem(idx, { unit: e.target.value })}
+                            className="flex-1 min-w-[120px] p-2.5 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          >
+                            <option value="kg">kg (Kilograms)</option>
+                            <option value="units">units (Jars/Packs)</option>
+                            <option value="cases">cases (Wholesale)</option>
+                            <option value="boxes">boxes</option>
+                            <option value="jars">jars</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Pricing Row for this line item */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-neutral-100 dark:border-slate-700/60">
+                      <div>
+                        <label className="text-[10px] font-semibold text-neutral-500 block mb-1">
+                          Base Catalog Price
+                        </label>
+                        <div className="p-2.5 rounded-xl bg-neutral-100 dark:bg-slate-800/80 border border-neutral-200 dark:border-slate-700 text-xs font-mono font-bold text-neutral-700 dark:text-slate-300">
+                          ₹{it.basePrice.toLocaleString("en-IN")} / {it.unit}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-semibold text-neutral-500 block mb-1 flex items-center justify-between">
+                          <span>Discounted Price (₹)</span>
+                          <span className="text-[9px] text-emerald-600 font-bold">Main Order Price</span>
+                        </label>
+                        <div className="relative">
+                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 font-bold text-xs">₹</span>
+                          <input
+                            type="number"
+                            placeholder={`e.g. ${Math.round(it.basePrice * 0.9)}`}
+                            value={it.discountedPrice === "" ? "" : it.discountedPrice}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === "") {
+                                handleUpdateItem(idx, { discountedPrice: "", discountAmount: "" });
+                              } else {
+                                const num = parseFloat(val);
+                                if (!isNaN(num)) {
+                                  handleUpdateItem(idx, {
+                                    discountedPrice: num,
+                                    discountAmount: it.basePrice > 0 ? Math.max(0, it.basePrice - num) : "",
+                                  });
+                                } else {
+                                  handleUpdateItem(idx, { discountedPrice: "" });
+                                }
+                              }
+                            }}
+                            className="w-full pl-7 pr-3 py-2.5 rounded-xl border border-emerald-500/50 bg-emerald-50/30 dark:bg-emerald-950/20 text-xs font-mono font-bold text-emerald-950 dark:text-emerald-300 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-semibold text-neutral-500 block mb-1 flex items-center justify-between">
+                          <span>Line Total</span>
+                          <span className="text-[9px] text-neutral-400">₹{effectivePrice} × {qtyNum}</span>
+                        </label>
+                        <div className="p-2.5 rounded-xl bg-neutral-50 dark:bg-slate-800/60 border border-neutral-200 dark:border-slate-700 text-xs font-mono font-bold text-emerald-900 dark:text-emerald-300">
+                          ₹{lineTotal.toLocaleString("en-IN")}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* "+ Add Another Product" Secondary Button */}
+            <div className="pt-1 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={handleAddProduct}
+                className="px-3.5 py-2 rounded-xl border border-dashed border-emerald-400/80 hover:border-emerald-500 bg-emerald-50/50 hover:bg-emerald-50 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-300 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>+ Add Another Product</span>
+              </button>
+
+              <span className="text-[11px] text-neutral-500">
+                {leadItems.length} product {leadItems.length === 1 ? "line item" : "line items"}
+              </span>
+            </div>
+
+            {/* Overall Total Estimated Commercial Value Card */}
+            <div className="pt-3 border-t border-neutral-200/80 dark:border-slate-800 flex items-center justify-between bg-emerald-500/10 dark:bg-emerald-950/30 p-3.5 rounded-2xl border border-emerald-500/20">
               <div>
-                <label className="text-[10px] font-semibold text-neutral-500 block mb-1 flex items-center justify-between">
-                  <span>Discounted Price (₹)</span>
-                  <span className="text-[9px] text-emerald-600 font-bold">Main Order Price</span>
-                </label>
+                <span className="text-xs font-bold text-emerald-950 dark:text-emerald-200 block">
+                  Total Estimated Commercial Value
+                </span>
+                <span className="text-[10px] text-emerald-700 dark:text-emerald-400">
+                  Combined value across all {leadItems.length} products
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
                 <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 font-bold text-xs">₹</span>
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-emerald-600 font-bold text-xs">₹</span>
                   <input
                     type="number"
-                    placeholder={`e.g. ${Math.round(basePrice * 0.9)}`}
-                    value={
-                      discountedPrice !== ""
-                        ? discountedPrice
-                        : discountAmount !== ""
-                        ? basePrice - Number(discountAmount)
-                        : ""
-                    }
+                    value={estimatedValue === "" ? "" : estimatedValue}
                     onChange={(e) => {
-                      const val = e.target.value ? parseFloat(e.target.value) : "";
-                      setDiscountedPrice(val);
-                      if (val !== "" && basePrice > 0) {
-                        setDiscountAmount(Math.max(0, basePrice - Number(val)));
+                      const val = e.target.value;
+                      if (val === "") {
+                        setEstimatedValue("");
                       } else {
-                        setDiscountAmount("");
+                        const num = parseFloat(val);
+                        setEstimatedValue(isNaN(num) ? "" : num);
                       }
                     }}
-                    className="w-full pl-7 pr-3 py-2.5 rounded-xl border border-emerald-500/50 bg-emerald-50/30 dark:bg-emerald-950/20 text-xs font-mono font-bold text-emerald-950 dark:text-emerald-300 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-[10px] font-semibold text-neutral-500 block mb-1 flex items-center justify-between">
-                  <span>Estimated Total (Auto-calculated)</span>
-                  <span className="text-[9px] text-neutral-400">₹{effectiveUnitPrice} × {selectedQty}</span>
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500 font-bold text-xs">₹</span>
-                  <input
-                    type="number"
-                    value={estimatedValue}
-                    onChange={(e) => setEstimatedValue(e.target.value ? parseFloat(e.target.value) : "")}
-                    className="w-full pl-7 pr-3 py-2.5 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs font-extrabold text-neutral-900 dark:text-white"
+                    className="w-36 pl-7 pr-3 py-2 rounded-xl border border-emerald-500/40 bg-white dark:bg-slate-800 font-mono text-sm font-extrabold text-emerald-950 dark:text-emerald-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                   />
                 </div>
               </div>
             </div>
-
-            {effectiveUnitPrice < basePrice && (
-              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 text-[11px] text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
-                <span>
-                  ✓ Applied discount: <strong>₹{(basePrice - effectiveUnitPrice).toLocaleString("en-IN")} off</strong> (₹{effectiveUnitPrice} locked as main price for entire order process)
-                </span>
-                <span className="font-mono font-bold text-[10px] bg-emerald-200 dark:bg-emerald-900/60 px-2 py-0.5 rounded-full">
-                  {Math.round(((basePrice - effectiveUnitPrice) / basePrice) * 100)}% OFF
-                </span>
-              </div>
-            )}
           </div>
 
           {/* 6. Assignment, Priority, Source */}

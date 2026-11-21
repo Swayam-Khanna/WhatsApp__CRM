@@ -5,12 +5,12 @@ import type {
   Quote,
   LeadTask,
   LeadActivity,
-} from "../types/leads";
+} from "../types/leads.ts";
 
 import {
   WHOLESALE_STAGES,
   RETAIL_STAGES,
-} from "../types/leads";
+} from "../types/leads.ts";
 
 export type {
   LeadRecord,

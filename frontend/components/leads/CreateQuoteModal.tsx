@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { X, FileText, Plus, Trash2, CheckCircle2, Edit3, Tag } from "lucide-react";
 import { leadsService, LeadRecord, Quote } from "@/lib/services/leadsService";
 import { SearchableProductSelect } from "@/components/common/SearchableProductSelect";
@@ -36,10 +36,10 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
     Array<{
       productId: string;
       productName: string;
-      quantity: number;
+      quantity: number | "";
       unit: string;
       unitPricePaise: number;
-      discountPercent: number;
+      discountPercent: number | "";
     }>
   >(() => {
     if (existingQuote && Array.isArray(existingQuote.items) && existingQuote.items.length > 0) {
@@ -127,10 +127,23 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
     });
   };
 
-  const subtotalPaise = items.reduce((acc, it) => {
-    const discounted = it.unitPricePaise * (1 - (it.discountPercent || 0) / 100);
-    return acc + Math.round(discounted * it.quantity);
-  }, 0);
+  const sanitizedItems = useMemo(() => {
+    return items.map((it) => ({
+      productId: it.productId,
+      productName: it.productName,
+      quantity: typeof it.quantity === "number" && it.quantity > 0 ? it.quantity : 1,
+      unit: it.unit || "kg",
+      unitPricePaise: it.unitPricePaise,
+      discountPercent: typeof it.discountPercent === "number" ? it.discountPercent : 0,
+    }));
+  }, [items]);
+
+  const subtotalPaise = useMemo(() => {
+    return sanitizedItems.reduce((acc: number, it: any) => {
+      const discounted = it.unitPricePaise * (1 - it.discountPercent / 100);
+      return acc + Math.round(discounted * it.quantity);
+    }, 0);
+  }, [sanitizedItems]);
 
   const totalPaise = Math.max(0, subtotalPaise - discountPaise);
 
@@ -145,10 +158,10 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
     try {
       if (isEditing && existingQuote) {
         const res = await leadsService.updateQuote(lead.id, existingQuote.id, {
-          items,
+          items: sanitizedItems,
           paymentTerms,
           deliveryTerms,
-          validDays,
+          validDays: typeof validDays === "number" && validDays > 0 ? validDays : 14,
           discountPaise,
           notes,
           updatedBy: lead.ownerName || "Sales Agent",
@@ -165,10 +178,10 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
         }
       } else {
         const res = await leadsService.createQuote(lead.id, {
-          items,
+          items: sanitizedItems,
           paymentTerms,
           deliveryTerms,
-          validDays,
+          validDays: typeof validDays === "number" && validDays > 0 ? validDays : 14,
           discountPaise,
           notes,
           createdBy: lead.ownerName || "Sales Agent",
@@ -271,20 +284,31 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                       <label className="text-[10px] font-semibold text-neutral-500 block mb-0.5">
                         Quantity
                       </label>
-                      <div className="flex gap-1">
+                      <div className="flex gap-1.5">
                         <input
                           type="number"
                           min="1"
-                          value={it.quantity}
-                          onChange={(e) =>
-                            updateItem(idx, "quantity", Math.max(1, parseInt(e.target.value) || 1))
-                          }
-                          className="w-16 p-2 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-center font-bold"
+                          value={it.quantity === "" ? "" : it.quantity}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === "") {
+                              updateItem(idx, "quantity", "");
+                            } else {
+                              const num = parseInt(val, 10);
+                              updateItem(idx, "quantity", isNaN(num) ? "" : num);
+                            }
+                          }}
+                          onBlur={() => {
+                            if (it.quantity === "" || (typeof it.quantity === "number" && it.quantity < 1)) {
+                              updateItem(idx, "quantity", 1);
+                            }
+                          }}
+                          className="w-20 sm:w-24 p-2 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-center font-bold focus:outline-none focus:ring-1 focus:ring-emerald-500 shrink-0"
                         />
                         <select
                           value={it.unit || "kg"}
                           onChange={(e) => updateItem(idx, "unit", e.target.value)}
-                          className="flex-1 p-2 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
+                          className="flex-1 min-w-[70px] p-2 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         >
                           <option value="kg">kg</option>
                           <option value="units">units</option>
@@ -311,10 +335,21 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                         type="number"
                         min="0"
                         max="80"
-                        value={it.discountPercent || 0}
-                        onChange={(e) =>
-                          updateItem(idx, "discountPercent", parseFloat(e.target.value) || 0)
-                        }
+                        value={it.discountPercent === "" ? "" : it.discountPercent}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === "") {
+                            updateItem(idx, "discountPercent", "");
+                          } else {
+                            const num = parseFloat(val);
+                            updateItem(idx, "discountPercent", isNaN(num) ? "" : Math.min(80, Math.max(0, num)));
+                          }
+                        }}
+                        onBlur={() => {
+                          if (it.discountPercent === "") {
+                            updateItem(idx, "discountPercent", 0);
+                          }
+                        }}
                         className="w-full p-2 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-center font-mono font-bold"
                       />
                     </div>
@@ -327,7 +362,9 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                         ₹
                         {(
                           Math.round(
-                            (it.unitPricePaise * (1 - (it.discountPercent || 0) / 100) * it.quantity) /
+                            (it.unitPricePaise *
+                              (1 - (typeof it.discountPercent === "number" ? it.discountPercent : 0) / 100) *
+                              (typeof it.quantity === "number" && it.quantity > 0 ? it.quantity : 1)) /
                               100
                           ) || 0
                         ).toLocaleString("en-IN")}
@@ -378,8 +415,16 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                 type="number"
                 min="0"
                 placeholder="0"
-                value={discountPaise ? discountPaise / 100 : ""}
-                onChange={(e) => setDiscountPaise(e.target.value ? parseFloat(e.target.value) * 100 : 0)}
+                value={discountPaise === 0 ? "" : discountPaise / 100}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === "") {
+                    setDiscountPaise(0);
+                  } else {
+                    const num = parseFloat(val);
+                    setDiscountPaise(isNaN(num) ? 0 : Math.round(num * 100));
+                  }
+                }}
                 className="w-full p-2 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono"
               />
             </div>
@@ -406,8 +451,21 @@ export const CreateQuoteModal: React.FC<CreateQuoteModalProps> = ({
                 type="number"
                 min="1"
                 max="90"
-                value={validDays}
-                onChange={(e) => setValidDays(parseInt(e.target.value) || 14)}
+                value={validDays === ("" as any) ? "" : validDays}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === "") {
+                    setValidDays("" as any);
+                  } else {
+                    const num = parseInt(val, 10);
+                    setValidDays(isNaN(num) ? ("" as any) : num);
+                  }
+                }}
+                onBlur={() => {
+                  if (!validDays || (typeof validDays === "number" && validDays < 1)) {
+                    setValidDays(14);
+                  }
+                }}
                 className="w-full p-2 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono"
               />
             </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useMemo } from "react";
 import {
   FileSpreadsheet,
   Plus,
@@ -52,6 +52,38 @@ export default function OrdersView({
   setShowStatusModal,
   setActiveNav,
 }: OrdersViewProps) {
+  const ordersGhostSuffix = useMemo(() => {
+    if (!ordersSearch.trim()) return "";
+    const q = ordersSearch.trim().toLowerCase();
+    const candidateList = [
+      ...filteredUnifiedOrders.map((o) => o.customerName || ""),
+      ...filteredUnifiedOrders.map((o) => o.orderNumber || ""),
+      "Rajat Katnoria",
+      "Almonds",
+      "Mamra Almonds",
+      "Flora Honey",
+      "Walnuts",
+      "Apricots",
+      "Turmeric",
+      "A2 Badri Ghee",
+      "Shilajit",
+      "ORD-2026",
+    ];
+    for (const item of candidateList) {
+      if (!item) continue;
+      const itemL = item.toLowerCase();
+      if (itemL.startsWith(q) && itemL.length > q.length) {
+        return item.slice(q.length);
+      }
+      const words = item.split(/\s+/);
+      for (const w of words) {
+        if (w.toLowerCase().startsWith(q) && w.length > q.length) {
+          return w.slice(q.length);
+        }
+      }
+    }
+    return "";
+  }, [ordersSearch, filteredUnifiedOrders]);
   return (
     <div className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-4 sm:space-y-5 animate-in fade-in duration-150">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -120,18 +152,35 @@ export default function OrdersView({
 
         {/* Search Box */}
         <div className="relative min-w-[220px] max-w-xs w-full sm:w-auto">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400 pointer-events-none z-10" />
           <input
             type="text"
             value={ordersSearch}
             onChange={(e) => setOrdersSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Tab" || e.key === "ArrowRight") {
+                if (ordersGhostSuffix) {
+                  e.preventDefault();
+                  setOrdersSearch(ordersSearch + ordersGhostSuffix);
+                }
+              }
+            }}
             placeholder="Search order #, customer, phone..."
-            className="w-full pl-8 pr-7 py-1.5 bg-white border border-neutral-200 rounded-xl text-xs text-neutral-800 placeholder-neutral-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+            className="w-full pl-8 pr-7 py-1.5 bg-white border border-neutral-200 rounded-xl text-xs text-neutral-800 placeholder-neutral-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 relative z-10"
           />
+          {ordersGhostSuffix && (
+            <div className="absolute left-8 inset-y-0 pointer-events-none text-xs flex items-center z-0 overflow-hidden whitespace-pre font-medium">
+              <span className="opacity-0">{ordersSearch}</span>
+              <span className="text-neutral-400 font-medium">{ordersGhostSuffix}</span>
+              <span className="ml-1.5 text-[8px] text-emerald-700 bg-emerald-50 px-1 py-0.5 rounded border border-emerald-200/60 font-semibold">
+                Tab ⇥
+              </span>
+            </div>
+          )}
           {ordersSearch && (
             <button
               onClick={() => setOrdersSearch("")}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 z-20 cursor-pointer"
             >
               <X className="h-3 w-3" />
             </button>

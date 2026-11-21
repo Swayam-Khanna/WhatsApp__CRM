@@ -91,12 +91,47 @@ export const LeadsModule: React.FC<LeadsModuleProps> = ({
   const [dateRangeFilter, setDateRangeFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
 
+  // Data states
+  const [leads, setLeads] = useState<LeadRecord[]>([]);
+
+  // Computed ghost autocomplete suggestion for Leads search
+  const leadsGhostSuffix = useMemo(() => {
+    if (!searchQuery.trim()) return "";
+    const q = searchQuery.trim().toLowerCase();
+    const candidateList = [
+      ...leads.map((l) => l.contactName || ""),
+      ...leads.map((l) => l.businessName || ""),
+      ...leads.map((l) => l.reference || ""),
+      "Almonds",
+      "Mamra Almonds",
+      "Flora Honey",
+      "Himalayan Mountain Walnuts",
+      "Dried Apricots",
+      "Stone-Ground Turmeric",
+      "Badri Cow Ghee",
+      "Shilajit",
+      "PRJ-LEAD",
+      "Rajat Katnoria",
+    ];
+    for (const item of candidateList) {
+      if (!item) continue;
+      const itemL = item.toLowerCase();
+      if (itemL.startsWith(q) && itemL.length > q.length) {
+        return item.slice(q.length);
+      }
+      const words = item.split(/\s+/);
+      for (const w of words) {
+        if (w.toLowerCase().startsWith(q) && w.length > q.length) {
+          return w.slice(q.length);
+        }
+      }
+    }
+    return "";
+  }, [searchQuery, leads]);
+
   // Follow-ups sub-filters
   const [followupFilter, setFollowupFilter] = useState<"all" | "pending" | "overdue" | "completed">("pending");
   const [followupSearch, setFollowupSearch] = useState("");
-
-  // Data states
-  const [leads, setLeads] = useState<LeadRecord[]>([]);
   const [metrics, setMetrics] = useState<PipelineMetrics | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -444,14 +479,31 @@ export const LeadsModule: React.FC<LeadsModuleProps> = ({
 
           {/* Search Box */}
           <div className="relative flex-1 w-full sm:w-auto min-w-[160px]">
-            <Search className="h-3.5 w-3.5 text-neutral-400 absolute left-3 top-2.5" />
+            <Search className="h-3.5 w-3.5 text-neutral-400 absolute left-3 top-2.5 pointer-events-none z-10" />
             <input
               type="text"
               placeholder="Search reference, contact, phone, shop..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-neutral-200 dark:border-slate-700 bg-neutral-50 dark:bg-slate-800 text-xs"
+              onKeyDown={(e) => {
+                if (e.key === "Tab" || e.key === "ArrowRight") {
+                  if (leadsGhostSuffix) {
+                    e.preventDefault();
+                    setSearchQuery(searchQuery + leadsGhostSuffix);
+                  }
+                }
+              }}
+              className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-neutral-200 dark:border-slate-700 bg-neutral-50 dark:bg-slate-800 text-xs relative z-10"
             />
+            {leadsGhostSuffix && (
+              <div className="absolute left-9 inset-y-0 pointer-events-none text-xs flex items-center z-0 overflow-hidden whitespace-pre font-medium">
+                <span className="opacity-0">{searchQuery}</span>
+                <span className="text-neutral-400 font-medium">{leadsGhostSuffix}</span>
+                <span className="ml-1.5 text-[8px] text-emerald-700 bg-emerald-50 px-1 py-0.5 rounded border border-emerald-200/60 font-semibold">
+                  Tab ⇥
+                </span>
+              </div>
+            )}
           </div>
         </div>
 

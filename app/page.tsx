@@ -4649,6 +4649,95 @@ export default function PrajnaaMasterCrmApp() {
     };
   }, [globalSearch, unifiedOrders, customers, productsList]);
 
+  // Computed ghost autocomplete suggestion for global header search (e.g. "alm" -> "onds")
+  const globalGhostSuffix = useMemo(() => {
+    if (!globalSearch.trim()) return "";
+    const q = globalSearch.trim().toLowerCase();
+    const candidateList = [
+      ...productsList.map((p: any) => p.name),
+      ...customers.map((c) => c.name),
+      "Almonds",
+      "Mamra Almonds",
+      "California Almonds",
+      "Raw Himalayan Flora Honey",
+      "Himalayan Mountain Walnuts",
+      "Dried Apricots",
+      "Stone-Ground Turmeric",
+      "Pink Himalayan Salt",
+      "A2 Badri Cow Bilona Ghee",
+      "Pure Shilajit Resin",
+      "Kashmiri Pure Saffron",
+      "Rajat Katnoria",
+      "Orders",
+      "Customers",
+      "Leads",
+    ];
+
+    for (const item of candidateList) {
+      if (!item) continue;
+      const itemL = item.toLowerCase();
+      if (itemL.startsWith(q) && itemL.length > q.length) {
+        return item.slice(q.length);
+      }
+      const words = item.split(/\s+/);
+      for (const w of words) {
+        if (w.toLowerCase().startsWith(q) && w.length > q.length) {
+          return w.slice(q.length);
+        }
+      }
+    }
+    return "";
+  }, [globalSearch, customers]);
+
+  // Computed ghost autocomplete suggestion for Inbox Conversations search
+  const inboxGhostSuffix = useMemo(() => {
+    if (!inboxSearch.trim()) return "";
+    const q = inboxSearch.trim().toLowerCase();
+    const candidateList = [
+      ...customers.map((c) => c.name),
+      "Rajat Katnoria",
+      "Flora Honey",
+      "Mamra Almonds",
+      "Almonds",
+      "Mountain Walnuts",
+      "Stone-Ground Turmeric",
+      "Badri Ghee",
+    ];
+    for (const item of candidateList) {
+      if (!item) continue;
+      const itemL = item.toLowerCase();
+      if (itemL.startsWith(q) && itemL.length > q.length) {
+        return item.slice(q.length);
+      }
+      const words = item.split(/\s+/);
+      for (const w of words) {
+        if (w.toLowerCase().startsWith(q) && w.length > q.length) {
+          return w.slice(q.length);
+        }
+      }
+    }
+    return "";
+  }, [inboxSearch, customers]);
+
+  // Computed ghost autocomplete suggestion for Products Catalog search
+  const productGhostSuffix = useMemo(() => {
+    if (!productSearch.trim()) return "";
+    const q = productSearch.trim().toLowerCase();
+    for (const p of productsList) {
+      const nameL = p.name.toLowerCase();
+      if (nameL.startsWith(q) && nameL.length > q.length) {
+        return p.name.slice(q.length);
+      }
+      const words = p.name.split(/\s+/);
+      for (const w of words) {
+        if (w.toLowerCase().startsWith(q) && w.length > q.length) {
+          return w.slice(q.length);
+        }
+      }
+    }
+    return "";
+  }, [productSearch]);
+
   // Dynamic Notifications: Unread Customer WhatsApp Messages & Order Alerts
   const unreadCustomerMessages = useMemo(() => {
     return customers.filter((c) => (c.unreadCount || 0) > 0);
@@ -6181,6 +6270,14 @@ export default function PrajnaaMasterCrmApp() {
                 }}
                 onFocus={() => setIsSearchDropdownOpen(true)}
                 onKeyDown={(e) => {
+                  if (e.key === "Tab" || (e.key === "ArrowRight" && globalSearchInputRef.current?.selectionStart === globalSearch.length)) {
+                    if (globalGhostSuffix) {
+                      e.preventDefault();
+                      setGlobalSearch(globalSearch + globalGhostSuffix);
+                      setIsSearchDropdownOpen(true);
+                      return;
+                    }
+                  }
                   if (e.key === "Enter" && globalSearch.trim()) {
                     if (globalSearchResults.orders.length > 0) {
                       setSelectedOrderForView(globalSearchResults.orders[0]);
@@ -6202,8 +6299,18 @@ export default function PrajnaaMasterCrmApp() {
                   }
                 }}
                 placeholder="Search customers, orders, products..."
-                className="w-full pl-9 pr-14 py-2 rounded-xl bg-neutral-100/80 border border-neutral-200/70 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:bg-white text-neutral-900 transition placeholder:text-neutral-400"
+                className="w-full pl-9 pr-14 py-2 rounded-xl bg-neutral-100/80 border border-neutral-200/70 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:bg-white text-neutral-900 transition placeholder:text-neutral-400 relative z-10"
               />
+              {/* Ghost autocomplete suffix: typing "alm" shows "onds" directly */}
+              {globalGhostSuffix && (
+                <div className="absolute left-9 inset-y-0 pointer-events-none text-xs flex items-center z-0 overflow-hidden whitespace-pre">
+                  <span className="opacity-0">{globalSearch}</span>
+                  <span className="text-neutral-400 font-medium">{globalGhostSuffix}</span>
+                  <span className="ml-2 text-[9px] text-emerald-700 bg-emerald-50 px-1 py-0.5 rounded border border-emerald-200/60 font-semibold">
+                    Tab ⇥ or ➔
+                  </span>
+                </div>
+              )}
               <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
                 {globalSearch ? (
                   <button
@@ -7241,14 +7348,31 @@ export default function PrajnaaMasterCrmApp() {
 
                   <div className="flex items-center gap-1.5 pt-0.5">
                     <div className="relative flex-1">
-                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400" />
+                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400 pointer-events-none z-10" />
                       <input
                         type="text"
                         placeholder="Search conversations..."
                         value={inboxSearch}
                         onChange={(e) => setInboxSearch(e.target.value)}
-                        className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-neutral-100/70 border border-neutral-200/60 text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                        onKeyDown={(e) => {
+                          if (e.key === "Tab" || e.key === "ArrowRight") {
+                            if (inboxGhostSuffix) {
+                              e.preventDefault();
+                              setInboxSearch(inboxSearch + inboxGhostSuffix);
+                            }
+                          }
+                        }}
+                        className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-neutral-100/70 border border-neutral-200/60 text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500 relative z-10"
                       />
+                      {inboxGhostSuffix && (
+                        <div className="absolute left-8 inset-y-0 pointer-events-none text-xs flex items-center z-0 overflow-hidden whitespace-pre">
+                          <span className="opacity-0">{inboxSearch}</span>
+                          <span className="text-neutral-400 font-medium">{inboxGhostSuffix}</span>
+                          <span className="ml-1.5 text-[8px] text-emerald-700 bg-emerald-50 px-1 py-0.5 rounded border border-emerald-200/60 font-semibold">
+                            Tab ⇥
+                          </span>
+                        </div>
+                      )}
                     </div>
                     <button className="p-1.5 rounded-lg border border-neutral-200 text-neutral-500 hover:bg-neutral-50 cursor-pointer">
                       <Filter className="h-3.5 w-3.5" />
@@ -10431,14 +10555,31 @@ export default function PrajnaaMasterCrmApp() {
               </div>
 
               <div className="relative w-full md:w-72">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400" />
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400 pointer-events-none z-10" />
                 <input
                   type="text"
                   placeholder="Search produce, origin, or SKU..."
                   value={productSearch}
                   onChange={(e) => setProductSearch(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-neutral-100 dark:bg-slate-800 border border-neutral-200 dark:border-slate-700 text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  onKeyDown={(e) => {
+                    if (e.key === "Tab" || e.key === "ArrowRight") {
+                      if (productGhostSuffix) {
+                        e.preventDefault();
+                        setProductSearch(productSearch + productGhostSuffix);
+                      }
+                    }
+                  }}
+                  className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-neutral-100 dark:bg-slate-800 border border-neutral-200 dark:border-slate-700 text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500 relative z-10"
                 />
+                {productGhostSuffix && (
+                  <div className="absolute left-8 inset-y-0 pointer-events-none text-xs flex items-center z-0 overflow-hidden whitespace-pre">
+                    <span className="opacity-0">{productSearch}</span>
+                    <span className="text-neutral-400 dark:text-slate-500 font-medium">{productGhostSuffix}</span>
+                    <span className="ml-1.5 text-[8px] text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-1 py-0.5 rounded border border-emerald-200/60 font-semibold">
+                      Tab ⇥
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
