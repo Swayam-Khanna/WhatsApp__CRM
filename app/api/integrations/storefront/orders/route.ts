@@ -5,6 +5,7 @@ import {
   processStorefrontOrder,
   type StorefrontOrderPayload,
 } from "../../../../../backend/lib/storefront-order-service.server.ts";
+import { LeadsService } from "../../../../../backend/lib/leads.server.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -29,14 +30,15 @@ export async function OPTIONS() {
 /**
  * POST /api/integrations/storefront/orders
  * Ingests a new order from Prajnaa Market Storefront (https://market.prajnaa.in)
- * into Prajnaa WhatsApp CRM (https://crm.prajnaa.in).
+ * into Prajnaa WhatsApp CRM (https://crm.prajnaa.in), auto-creates CRM retail leads,
+ * and sends WhatsApp order confirmation to the customer.
  */
 export async function POST(req: any) {
   try {
     // 1. Verify Authentication Secret
     const headerSecret =
-      (typeof req.headers.get === "function" ? req.headers.get("x-crm-integration-secret") : req.headers["x-crm-integration-secret"]) ||
-      (typeof req.headers.get === "function" ? req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") : req.headers["authorization"]?.replace(/^Bearer\s+/i, "")) ||
+      (typeof req.headers?.get === "function" ? req.headers.get("x-crm-integration-secret") : req.headers?.["x-crm-integration-secret"]) ||
+      (typeof req.headers?.get === "function" ? req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") : req.headers?.["authorization"]?.replace(/^Bearer\s+/i, "")) ||
       null;
 
     if (!verifyIntegrationSecret(headerSecret)) {
@@ -127,12 +129,45 @@ export async function POST(req: any) {
     // 5. Ingest Order into CRM
     const result = await processStorefrontOrder(orderData);
 
+    // 5.5 Auto-create CRM retail lead on storefront order
+    let generatedLead: any = null;
+    let isExistingContact = false;
+    try {
+      const leadResult = await LeadsService.createLead({
+        businessModel: "b2c_retail",
+        contactName: orderData.customerName || "Customer",
+        contactPhone: orderData.customerPhone,
+        contactEmail: orderData.customerEmail || undefined,
+        source: "website",
+        sourceReference: orderData.externalOrderId,
+        deliveryPostalCode: orderData.pincode || undefined,
+        checkoutReference: orderData.externalOrderId,
+        priority: orderData.paymentMethod.toLowerCase().includes("whatsapp") ? "high" : "normal",
+        estimatedValuePaise: Math.round(Number(orderData.totalAmount || 0) * 100),
+        items: orderData.items.map((i: any) => ({
+          productId: i.productId || i.id || "prod_item",
+          productName: i.name || "Produce Item",
+          quantity: Number(i.quantity || 1),
+          unit: i.weight || "pack",
+          indicativeUnitPricePaise: Math.round(Number(i.price || 0) * 100),
+        })),
+        notes: `Storefront Order #${orderData.externalOrderId} via ${orderData.paymentMethod}. Instructions: ${orderData.deliveryInstructions || "None"}`,
+      });
+      generatedLead = leadResult.lead;
+      isExistingContact = leadResult.isExistingContact;
+    } catch (leadErr: any) {
+      console.warn("[Storefront Order API] Lead generation note:", leadErr?.message || leadErr);
+    }
+
     return Response.json(
       {
         success: true,
         message: "Order successfully received and processed by Prajnaa CRM.",
         data: {
           crm_order_id: result.order.id,
+          lead_id: generatedLead?.id || null,
+          lead_reference: generatedLead?.reference || null,
+          is_existing_contact: isExistingContact,
           external_order_id: result.order.externalOrderId,
           customer_id: result.customerId,
           customer_name: result.order.customerName,
