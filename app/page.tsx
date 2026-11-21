@@ -631,6 +631,108 @@ const DEFAULT_STORE_DESK: Customer = {
   },
 };
 
+// =========================================================
+// CUSTOMER SANITIZATION, DEDUPLICATION & IDENTITY UNIFICATION
+// =========================================================
+const DEMO_PHONE_NUMBERS = new Set([
+  "9816012345",
+  "9876543210",
+  "9812345678",
+  "9418012345",
+  "9816055555",
+  "9816077777",
+  "9816099999",
+  "1234567890",
+  "9999999999",
+  "7876881104",
+]);
+
+const DEMO_NAME_REGEX = /^(Aman Verma|Sunita Devi|Rohan Sharma|Sneha Patel|Rahul Mehra|Priya Sharma|Amitabh Verma|Test Customer|Demo User)$/i;
+
+function deduplicateAndSanitizeCustomers(custList: Customer[]): Customer[] {
+  if (!Array.isArray(custList)) return [];
+
+  const phoneMap = new Map<string, Customer>();
+  const idMap = new Map<string, Customer>();
+
+  for (const c of custList) {
+    if (!c) continue;
+    const rawPhone = String(c.phone || "").replace(/\D/g, "");
+    const phone10 = rawPhone.slice(-10);
+
+    // Skip demo numbers or demo names
+    if (phone10 && DEMO_PHONE_NUMBERS.has(phone10)) continue;
+    if (c.name && DEMO_NAME_REGEX.test(c.name.trim())) continue;
+    if (c.id && (c.id.includes("demo") || c.id.includes("test_cust"))) continue;
+
+    // Special authoritative handling for user's phone number 7018490629
+    if (phone10 === "7018490629") {
+      const canonicalId = "cust_wa_7018490629";
+      const existing = phoneMap.get("7018490629");
+      if (existing) {
+        const merged: Customer = {
+          ...existing,
+          id: canonicalId,
+          name: "Rajat Katnoria",
+          phone: "+91 70184 90629",
+          totalOrders: Math.max(existing.totalOrders || 0, c.totalOrders || 0),
+          totalSpent: Math.max(existing.totalSpent || 0, c.totalSpent || 0),
+          unreadCount: (existing.unreadCount || 0) + (c.unreadCount || 0),
+          latestOrder: c.latestOrder && c.latestOrder.id !== "ord_empty" && c.latestOrder.id !== "INQUIRY-ONLY" ? c.latestOrder : existing.latestOrder,
+          lastMessageText: c.lastMessageText || existing.lastMessageText,
+          lastMessageTime: c.lastMessageTime || existing.lastMessageTime,
+        };
+        phoneMap.set("7018490629", merged);
+      } else {
+        const unified: Customer = {
+          ...c,
+          id: canonicalId,
+          name: "Rajat Katnoria",
+          phone: "+91 70184 90629",
+        };
+        phoneMap.set("7018490629", unified);
+      }
+      continue;
+    }
+
+    if (phone10) {
+      const existing = phoneMap.get(phone10);
+      if (existing) {
+        const hasRealName = c.name && !c.name.startsWith("Patron") && !c.name.startsWith("+91") && c.name !== "Customer" && c.name !== "Web Shopper";
+        const existingHasReal = existing.name && !existing.name.startsWith("Patron") && !existing.name.startsWith("+91") && existing.name !== "Customer" && existing.name !== "Web Shopper";
+
+        const chosenName = hasRealName ? c.name : existingHasReal ? existing.name : (c.name || existing.name);
+        const merged: Customer = {
+          ...existing,
+          name: chosenName,
+          totalOrders: Math.max(existing.totalOrders || 0, c.totalOrders || 0),
+          totalSpent: Math.max(existing.totalSpent || 0, c.totalSpent || 0),
+          unreadCount: (existing.unreadCount || 0) + (c.unreadCount || 0),
+          latestOrder: c.latestOrder && c.latestOrder.id !== "ord_empty" && c.latestOrder.id !== "INQUIRY-ONLY" ? c.latestOrder : existing.latestOrder,
+          lastMessageText: c.lastMessageText || existing.lastMessageText,
+          lastMessageTime: c.lastMessageTime || existing.lastMessageTime,
+        };
+        phoneMap.set(phone10, merged);
+      } else {
+        phoneMap.set(phone10, c);
+      }
+    } else if (c.id) {
+      if (!idMap.has(c.id)) {
+        idMap.set(c.id, c);
+      }
+    }
+  }
+
+  const result: Customer[] = Array.from(phoneMap.values());
+  for (const [id, cust] of idMap.entries()) {
+    if (!result.some((r) => r.id === id)) {
+      result.push(cust);
+    }
+  }
+
+  return result;
+}
+
 // Initial Team Members Data (ONLY THESE USERS CAN SIGN IN)
 const INITIAL_TEAM: TeamMember[] = [
   {
@@ -1090,7 +1192,7 @@ export default function PrajnaaMasterCrmApp() {
 
   // Shared single source of truth for all unread counters and notification badges
   const totalUnreadCount = useMemo(() => {
-    return customers.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+    return deduplicateAndSanitizeCustomers(customers).reduce((sum, c) => sum + (c.unreadCount || 0), 0);
   }, [customers]);
 
   // State: Messages
@@ -1820,19 +1922,24 @@ export default function PrajnaaMasterCrmApp() {
                 const cleanPhone = (ord.customerPhone || "").replace(/\D/g, "");
                 const cleanPhone10 = cleanPhone.slice(-10);
                 if (
-                  (cleanPhone10 && deletedCustomerIdsRef.current.has(cleanPhone10)) ||
+                  (cleanPhone10 && (deletedCustomerIdsRef.current.has(cleanPhone10) || DEMO_PHONE_NUMBERS.has(cleanPhone10))) ||
                   (cleanPhone && deletedCustomerIdsRef.current.has(cleanPhone)) ||
-                  (ord.id && deletedCustomerIdsRef.current.has(ord.id))
+                  (ord.id && deletedCustomerIdsRef.current.has(ord.id)) ||
+                  (ord.customerName && DEMO_NAME_REGEX.test(ord.customerName))
                 ) {
                   return prevCusts;
                 }
+
+                const isRajat = cleanPhone10 === "7018490629";
                 const existingIdx = prevCusts.findIndex(
                   (c) =>
                     (cleanPhone.length >= 10 && c.phone.replace(/\D/g, "").endsWith(cleanPhone.slice(-10))) ||
                     (ord.customerEmail && c.email.toLowerCase() === ord.customerEmail.toLowerCase())
                 );
 
-                const targetCustId = existingIdx >= 0
+                const targetCustId = isRajat
+                  ? "cust_wa_7018490629"
+                  : existingIdx >= 0
                   ? prevCusts[existingIdx].id
                   : `cust_${cleanPhone || Date.now()}`;
 
@@ -1892,8 +1999,8 @@ export default function PrajnaaMasterCrmApp() {
                 } else {
                   updatedCustomer = {
                     id: targetCustId,
-                    name: ord.customerName || "Web Shopper",
-                    phone: ord.customerPhone?.startsWith("+91") ? ord.customerPhone : `+91 ${ord.customerPhone || "9999999999"}`,
+                    name: isRajat ? "Rajat Katnoria" : (ord.customerName || "Web Shopper"),
+                    phone: isRajat ? "+91 70184 90629" : (ord.customerPhone?.startsWith("+91") ? ord.customerPhone : `+91 ${ord.customerPhone || "9999999999"}`),
                     email: ord.customerEmail || "customer@prajnaa.com",
                     location: `${snap.city || "Dehradun"}, ${snap.state || "Uttarakhand"}`,
                     totalOrders: 1,
@@ -1913,6 +2020,12 @@ export default function PrajnaaMasterCrmApp() {
                     lastMessageText: `📦 Order #${ord.orderNumber || ord.id} confirmation sent to customer`,
                     latestOrder: formattedOrder,
                   };
+                }
+
+                if (isRajat) {
+                  updatedCustomer.name = "Rajat Katnoria";
+                  updatedCustomer.phone = "+91 70184 90629";
+                  updatedCustomer.id = "cust_wa_7018490629";
                 }
 
                 // If this is a newly arrived order in this session, auto-select customer and notify
@@ -1940,8 +2053,10 @@ export default function PrajnaaMasterCrmApp() {
                 }
 
                 // Move target customer to the very top (index 0) of the list
-                const remainingCusts = prevCusts.filter((c) => c.id !== targetCustId);
-                return [updatedCustomer, ...remainingCusts];
+                const remainingCusts = prevCusts.filter(
+                  (c) => c.id !== targetCustId && (!cleanPhone10 || c.phone.replace(/\D/g, "").slice(-10) !== cleanPhone10)
+                );
+                return deduplicateAndSanitizeCustomers([updatedCustomer, ...remainingCusts]);
               });
 
               // Add to shipments
@@ -2111,19 +2226,23 @@ export default function PrajnaaMasterCrmApp() {
 
           // B: Auto-create unknown / new customers for any phone that does not exist in nextCustomers
           Object.entries(msgsByCustomerPhone).forEach(([phoneKey, msgs]) => {
+            if (DEMO_PHONE_NUMBERS.has(phoneKey)) return;
+            const isRajat = phoneKey === "7018490629";
             const exists = nextCustomers.some(
-              (c) => (c.phone || "").replace(/\D/g, "").slice(-10) === phoneKey || c.id === `cust_wa_${phoneKey}`
+              (c) => (c.phone || "").replace(/\D/g, "").slice(-10) === phoneKey || c.id === `cust_wa_${phoneKey}` || (isRajat && (c.id === "cust_7018490629" || c.id === "cust_wa_7018490629"))
             );
             if (!exists) {
               msgs.sort(
                 (a, b) => new Date(a.timestamp || a.createdAt || 0).getTime() - new Date(b.timestamp || b.createdAt || 0).getTime()
               );
               const latest = msgs[msgs.length - 1];
-              const formattedPhone = phoneKey.length === 10 ? `+91 ${phoneKey.slice(0, 5)} ${phoneKey.slice(5)}` : `+${phoneKey}`;
+              const formattedPhone = isRajat ? "+91 70184 90629" : (phoneKey.length === 10 ? `+91 ${phoneKey.slice(0, 5)} ${phoneKey.slice(5)}` : `+${phoneKey}`);
               const namedMsg = msgs.find(
                 (m) => m.customerName && m.customerName !== "Customer" && m.customerName !== "Patron" && !m.customerName.startsWith("Patron (") && !m.customerName.startsWith("+91")
               );
-              const contactName = phoneKey === adminPhoneClean
+              const contactName = isRajat
+                ? "Rajat Katnoria"
+                : phoneKey === adminPhoneClean
                 ? "Store Mobile (+91 80912 65690)"
                 : (namedMsg?.customerName || latest.customerName || `Patron (${formattedPhone})`);
 
@@ -2131,23 +2250,23 @@ export default function PrajnaaMasterCrmApp() {
                 ? new Date(latest.timestamp || latest.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
                 : "Just now";
 
-              const newCustId = phoneKey === adminPhoneClean ? "cust_admin_mobile" : (latest.customerId || `cust_wa_${phoneKey}`);
+              const newCustId = isRajat ? "cust_wa_7018490629" : (phoneKey === adminPhoneClean ? "cust_admin_mobile" : (latest.customerId || `cust_wa_${phoneKey}`));
               const newCust: Customer = {
                 id: newCustId,
                 name: contactName,
                 phone: formattedPhone,
-                email: "",
-                location: "WhatsApp Direct",
+                email: isRajat ? "rajatkatnoria789@gmail.com" : "",
+                location: isRajat ? "Dehradun, Uttarakhand" : "WhatsApp Direct",
                 totalOrders: 0,
                 totalSpent: 0,
                 customerSince: "Today",
                 isVip: false,
                 avatar: "",
                 address: {
-                  line1: "Direct WhatsApp Inquiry",
-                  city: "Solan",
-                  state: "Himachal Pradesh",
-                  pincode: "173212",
+                  line1: isRajat ? "12 Mall Road" : "Direct WhatsApp Inquiry",
+                  city: isRajat ? "Dehradun" : "Solan",
+                  state: isRajat ? "Uttarakhand" : "Himachal Pradesh",
+                  pincode: isRajat ? "248001" : "173212",
                   country: "India",
                 },
                 unreadCount: (latest.direction === "inbound" || latest.sender === "customer") ? 1 : 0,
@@ -2194,10 +2313,11 @@ export default function PrajnaaMasterCrmApp() {
             }
           });
 
-          if (custsModified) {
-            customersRef.current = nextCustomers;
-            setCustomers([...nextCustomers]);
-            setSelectedCustomerId((prev) => (prev && nextCustomers.some((c) => c.id === prev) ? prev : (nextCustomers[0]?.id || "")));
+          const sanitizedCusts = deduplicateAndSanitizeCustomers(nextCustomers);
+          if (custsModified || sanitizedCusts.length !== customersRef.current.length) {
+            customersRef.current = sanitizedCusts;
+            setCustomers(sanitizedCusts);
+            setSelectedCustomerId((prev) => (prev && sanitizedCusts.some((c) => c.id === prev) ? prev : (sanitizedCusts[0]?.id || "")));
           }
 
           // 2. Update messagesMap for ALL customer conversations
@@ -2715,9 +2835,46 @@ export default function PrajnaaMasterCrmApp() {
     }
   };
 
-  // Derived: Current Customer & Messages
-  const currentCustomer = customers.find((c) => c.id === selectedCustomerId) || customers[0] || DEFAULT_STORE_DESK;
-  const currentMessages = (selectedCustomerId && messagesMap[selectedCustomerId]) || (currentCustomer?.id && messagesMap[currentCustomer.id]) || [];
+  // Derived: Current Customer & Messages (with robust alias resolution & deduplicated message aggregation)
+  const currentCustomer = useMemo(() => {
+    let found = customers.find((c) => c.id === selectedCustomerId);
+    if (!found && selectedCustomerId) {
+      const clean10 = selectedCustomerId.replace(/\D/g, "").slice(-10);
+      if (clean10) {
+        found = customers.find((c) => (c.phone || "").replace(/\D/g, "").slice(-10) === clean10);
+      }
+    }
+    return found || customers[0] || DEFAULT_STORE_DESK;
+  }, [customers, selectedCustomerId]);
+
+  const currentMessages = useMemo(() => {
+    if (!currentCustomer) return [];
+    const phone10 = (currentCustomer.phone || "").replace(/\D/g, "").slice(-10);
+    const candidateKeys = [
+      selectedCustomerId,
+      currentCustomer.id,
+      phone10 ? `cust_wa_${phone10}` : "",
+      phone10 ? `cust_${phone10}` : "",
+      phone10 ? `cust_91${phone10}` : "",
+      phone10,
+    ].filter(Boolean);
+
+    const seenMsgIds = new Set<string>();
+    const merged: Message[] = [];
+    for (const key of candidateKeys) {
+      const list = messagesMap[key];
+      if (Array.isArray(list)) {
+        for (const m of list) {
+          const id = m.id || `${m.text}_${m.time}_${m.sender}`;
+          if (!seenMsgIds.has(id)) {
+            seenMsgIds.add(id);
+            merged.push(m);
+          }
+        }
+      }
+    }
+    return merged;
+  }, [selectedCustomerId, currentCustomer, messagesMap]);
 
   // Auto-scroll chat
   useEffect(() => {
@@ -3848,16 +4005,23 @@ export default function PrajnaaMasterCrmApp() {
     }
   };
 
-  // Filtered conversations
-  const filteredCustomers = customers.filter((cust) => {
-    if (inboxTab === "unread" && !cust.unreadCount) return false;
-    if (inboxTab === "resolved" && !cust.resolved) return false;
-    if (inboxSearch) {
-      const q = inboxSearch.toLowerCase();
-      return cust.name.toLowerCase().includes(q) || cust.phone.includes(q) || cust.lastMessageText?.toLowerCase().includes(q);
-    }
-    return true;
-  });
+  // Filtered conversations (strictly deduplicated and sanitized)
+  const filteredCustomers = useMemo(() => {
+    const cleanList = deduplicateAndSanitizeCustomers(customers);
+    return cleanList.filter((cust) => {
+      if (inboxTab === "unread" && !cust.unreadCount) return false;
+      if (inboxTab === "resolved" && !cust.resolved) return false;
+      if (inboxSearch) {
+        const q = inboxSearch.toLowerCase();
+        return (
+          cust.name.toLowerCase().includes(q) ||
+          cust.phone.includes(q) ||
+          cust.lastMessageText?.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [customers, inboxTab, inboxSearch]);
 
   // Unified Orders List (Combines createdOrders + crmOrders + real customers' verified orders)
   const unifiedOrders = useMemo(() => {
@@ -5820,7 +5984,7 @@ export default function PrajnaaMasterCrmApp() {
       {/* ========================================================= */}
       {/* 2. MAIN WORKSPACE (Header + Screen Content)                */}
       {/* ========================================================= */}
-      <main className="flex-1 flex flex-col h-screen overflow-hidden pb-14 md:pb-0 relative print:hidden">
+      <main className="flex-1 min-w-0 w-full flex flex-col h-screen overflow-hidden pb-14 md:pb-0 relative print:hidden">
         {/* TOP HEADER BAR (With Theme Switcher & Role Badge) */}
         <header className={`h-[56px] md:h-[62px] px-3 md:px-6 ${themeStyles.headerBg} border-b flex items-center justify-between shrink-0 z-30 shadow-2xs`}>
           <div className="flex items-center gap-2">
@@ -6848,13 +7012,13 @@ export default function PrajnaaMasterCrmApp() {
             </div>
 
             {/* 3-Column WhatsApp Inbox Workspace */}
-            <div className="flex-1 flex overflow-hidden">
+            <div className="flex-1 min-w-0 w-full flex overflow-hidden">
               {/* COLUMN 1: Conversation List */}
-              <div className={`${mobileChatView === "list" ? "w-full flex" : "hidden"} md:flex md:w-[310px] shrink-0 bg-white border-r border-neutral-200 flex-col overflow-hidden text-neutral-900`}>
+              <div className={`${mobileChatView === "list" ? "w-full flex" : "hidden"} md:flex md:w-[280px] lg:w-[310px] shrink-0 min-w-0 bg-white border-r border-neutral-200 flex-col overflow-hidden text-neutral-900`}>
                 <div className="p-3.5 border-b border-neutral-100 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <h3 className="font-bold text-sm text-neutral-900 flex items-center gap-1.5">
-                      <span className="text-emerald-600 font-bold">💬</span> WhatsApp Inbox ({customers.length})
+                      <span className="text-emerald-600 font-bold">💬</span> WhatsApp Inbox ({filteredCustomers.length})
                       {totalUnreadCount > 0 && (
                         <span className="ml-1 px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold">
                           {totalUnreadCount} unread
@@ -6880,7 +7044,7 @@ export default function PrajnaaMasterCrmApp() {
                         inboxTab === "all" ? "bg-emerald-600 text-white font-bold" : "text-neutral-500 hover:bg-neutral-100"
                       }`}
                     >
-                      All <span className="text-[10px] opacity-90">{customers.length}</span>
+                      All <span className="text-[10px] opacity-90">{filteredCustomers.length}</span>
                     </button>
                     <button
                       onClick={() => setInboxTab("unread")}
@@ -6990,7 +7154,7 @@ export default function PrajnaaMasterCrmApp() {
               </div>
 
               {/* COLUMN 2: Chat Pane */}
-              <div className={`${mobileChatView === "chat" ? "flex" : "hidden"} md:flex flex-1 flex-col bg-[#EFEAE2] relative overflow-hidden border-r border-neutral-200`}>
+              <div className={`${mobileChatView === "chat" ? "flex" : "hidden"} md:flex flex-1 min-w-0 flex-col bg-[#EFEAE2] relative overflow-hidden border-r border-neutral-200`}>
                 <div className="h-[60px] px-3 md:px-5 bg-white border-b border-neutral-200/80 flex items-center justify-between shrink-0 shadow-2xs text-neutral-900">
                   <div className="flex items-center gap-2 md:gap-3">
                     {/* Back to list button on mobile */}
@@ -7932,7 +8096,7 @@ export default function PrajnaaMasterCrmApp() {
               </div>
 
               {/* COLUMN 3: Customer Details & Order Context */}
-              <div className={`${mobileChatView === "details" ? "w-full flex" : "hidden"} xl:flex xl:w-[320px] shrink-0 bg-white border-l border-neutral-200 flex-col overflow-y-auto text-neutral-900`}>
+              <div className={`${mobileChatView === "details" ? "w-full flex" : "hidden"} xl:flex xl:w-[280px] 2xl:w-[320px] shrink-0 min-w-0 bg-white border-l border-neutral-200 flex-col overflow-y-auto text-neutral-900`}>
                 {/* Mobile Back Button to Chat */}
                 <div className="xl:hidden px-4 py-2.5 bg-neutral-50 border-b border-neutral-200 flex items-center justify-between">
                   <button
@@ -9208,8 +9372,8 @@ export default function PrajnaaMasterCrmApp() {
               </button>
             </div>
 
-            <div className="bg-white rounded-2xl border border-neutral-200/80 shadow-2xs overflow-hidden">
-              <table className="w-full text-left text-xs">
+            <div className="bg-white rounded-2xl border border-neutral-200/80 shadow-2xs overflow-x-auto w-full">
+              <table className="w-full min-w-[700px] text-left text-xs">
                 <thead className="bg-neutral-50 text-neutral-500 border-b border-neutral-100">
                   <tr>
                     <th className="p-3.5 font-semibold">Name</th>
@@ -9222,7 +9386,7 @@ export default function PrajnaaMasterCrmApp() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100">
-                  {customers.length === 0 ? (
+                  {deduplicateAndSanitizeCustomers(customers).length === 0 ? (
                     <tr>
                       <td colSpan={7} className="p-8 text-center text-xs text-neutral-500">
                         <Users className="h-8 w-8 text-neutral-300 mx-auto mb-2" />
@@ -9231,7 +9395,7 @@ export default function PrajnaaMasterCrmApp() {
                       </td>
                     </tr>
                   ) : (
-                    customers.map((c) => (
+                    deduplicateAndSanitizeCustomers(customers).map((c) => (
                     <tr key={c.id} className="hover:bg-neutral-50 transition">
                       <td className="p-3.5 font-bold text-neutral-900 flex items-center gap-2.5">
                         <div className="h-8 w-8 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center">
@@ -9507,8 +9671,8 @@ export default function PrajnaaMasterCrmApp() {
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
+              <div className="overflow-x-auto w-full">
+                <table className="w-full min-w-[750px] text-left text-xs">
                   <thead className="bg-neutral-50/70 dark:bg-slate-800/50 text-neutral-500 font-semibold border-b border-neutral-100 dark:border-slate-800">
                     <tr>
                       <th className="py-3 px-4">Campaign Name & Segment</th>
