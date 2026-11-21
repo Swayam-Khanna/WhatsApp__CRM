@@ -273,6 +273,38 @@ export function saveStoredMessage(msg: any) {
   safeWriteJSON(MESSAGES_FILE, globalThis.__globalWhatsAppFeed);
 }
 
+export function updateStoredMessageStatus(messageId: string, status: string, error?: any) {
+  if (!messageId) return;
+  if (!globalThis.__globalWhatsAppFeed) {
+    globalThis.__globalWhatsAppFeed = getStoredMessages();
+  }
+  const statusRank: Record<string, number> = { failed: -1, sent: 1, delivered: 2, read: 3 };
+  const newRank = statusRank[status] ?? 0;
+
+  let found = false;
+  for (let i = 0; i < globalThis.__globalWhatsAppFeed.length; i++) {
+    const m = globalThis.__globalWhatsAppFeed[i];
+    if (m.id === messageId || m.messageId === messageId) {
+      const currentRank = statusRank[m.status] ?? 0;
+      if (newRank >= currentRank || status === "failed") {
+        globalThis.__globalWhatsAppFeed[i] = {
+          ...m,
+          status,
+          ...(error ? { error } : {}),
+          updatedAt: new Date().toISOString(),
+        };
+        found = true;
+      }
+      break;
+    }
+  }
+  if (found) {
+    safeWriteJSON(MESSAGES_FILE, globalThis.__globalWhatsAppFeed);
+    notifyStoreUpdated();
+  }
+  return found;
+}
+
 /* ========================================================================== */
 /*                                ORDERS STORE                                */
 /* ========================================================================== */

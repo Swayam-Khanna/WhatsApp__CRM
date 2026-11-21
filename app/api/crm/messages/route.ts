@@ -255,9 +255,10 @@ export async function POST(req: NextRequest) {
       mediaId,
       mimeType,
       filename,
+      template,
     } = body;
 
-    if (!to || (!text && !mediaUrl && !mediaId)) {
+    if (!to || (!text && !mediaUrl && !mediaId && !template)) {
       return NextResponse.json({ error: "Recipient phone 'to' and message content are required" }, { status: 400 });
     }
 
@@ -490,10 +491,10 @@ export async function POST(req: NextRequest) {
         caption: text,
       });
     } else {
-      result = await sendWhatsAppTextMessage({ to, text });
+      result = await sendWhatsAppTextMessage({ to, text, template });
     }
 
-    recordOutboundDispatch(cleanTo, text, result.messageId);
+    recordOutboundDispatch(cleanTo, text || (template ? template.name : ""), result.messageId);
 
     const messageRecord = {
       id: result.messageId || `msg_${Date.now()}`,
@@ -502,14 +503,15 @@ export async function POST(req: NextRequest) {
       from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
       to: result.recipientPhone || cleanTo,
       customerName: customerName || null,
-      text,
-      type: type || "text",
+      text: text || (template ? `[Template: ${template.name}]` : ""),
+      type: type || (template ? "template" : "text"),
       mediaId: mediaId || null,
       mediaUrl: mediaUrl || null,
       mimeType: mimeType || null,
       filename: filename || null,
       timestamp: new Date().toISOString(),
-      status: "sent",
+      status: result.success ? "sent" : "failed",
+      error: result.success ? undefined : (result.error || "Failed to deliver WhatsApp message"),
       customerId,
       orderNumber,
       mode: result.mode,
@@ -537,7 +539,7 @@ export async function POST(req: NextRequest) {
             mediaId: messageRecord.mediaId || null,
             mimeType: messageRecord.mimeType || null,
             timestamp: new Date(messageRecord.timestamp),
-            status: "sent",
+            status: result.success ? "sent" : "failed",
             customerId: customerId || null,
             orderNumber: orderNumber || null,
             mode: result.mode,
@@ -586,6 +588,19 @@ export async function POST(req: NextRequest) {
     }
 
     invalidateMessagesCache();
+
+    if (!result.success) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: result.error || "Failed to deliver WhatsApp message via Meta Cloud API",
+          result,
+          messageRecord,
+          storage: "persistent_universal",
+        },
+        { status: 502 }
+      );
+    }
 
     return NextResponse.json({
       success: true,

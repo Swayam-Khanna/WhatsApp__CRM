@@ -108,6 +108,36 @@ export function verifyWebhookSignature(rawBody: string, signatureHeader?: string
 }
 
 /**
+ * Standardizes any phone input into a valid E.164-compatible WhatsApp recipient ID without '+'
+ * Handles:
+ * - 10-digit Indian: 7018490629 -> 917018490629
+ * - Leading 0: 07018490629 -> 917018490629
+ * - Double 91 prefix: 91917018490629 -> 917018490629
+ * - 91 with extra 0: 9107018490629 -> 917018490629
+ * - Formatted strings: +91 70184 90629 -> 917018490629
+ */
+export function normalizeWhatsAppPhoneNumber(phone: string): string {
+  if (!phone) return "";
+  let digits = String(phone).replace(/\D/g, "");
+  while (digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+  if (digits.startsWith("9191") && digits.length >= 14) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith("910") && digits.length === 13) {
+    digits = "91" + digits.slice(3);
+  }
+  if (digits.length === 10) {
+    return `91${digits}`;
+  }
+  if (digits.length === 12 && digits.startsWith("91")) {
+    return digits;
+  }
+  return digits;
+}
+
+/**
  * Sends an outbound WhatsApp text or template message via Cloud API or staging fallback.
  */
 export async function sendWhatsAppTextMessage(params: {
@@ -119,8 +149,7 @@ export async function sendWhatsAppTextMessage(params: {
     components?: any[];
   };
 }): Promise<WhatsAppMessageResult> {
-  const cleanTo = params.to.replace(/\D/g, "");
-  const formattedTo = cleanTo.length === 10 ? `91${cleanTo}` : cleanTo;
+  const formattedTo = normalizeWhatsAppPhoneNumber(params.to);
 
   const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "1395630476965721";
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
@@ -162,7 +191,45 @@ export async function sendWhatsAppTextMessage(params: {
       const data = await res.json();
       if (!res.ok) {
         const errorMsg = data.error?.error_data?.details || data.error?.message || "WhatsApp API request failed";
+        const errorCode = data.error?.code;
         console.error("[WhatsApp Service] Meta API Error:", data.error);
+
+        // Auto-re-engagement: If 24-hour customer window is closed, dispatch approved utility/marketing template
+        if (errorCode === 131047 || errorMsg.includes("24 hours") || errorMsg.includes("Re-engagement")) {
+          console.log(`[WhatsApp Service] 24h window closed for ${formattedTo}. Auto-dispatching approved re-engagement template (prajnaa_welcome).`);
+          try {
+            const tplRes = await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                messaging_product: "whatsapp",
+                recipient_type: "individual",
+                to: formattedTo,
+                type: "template",
+                template: {
+                  name: "prajnaa_welcome",
+                  language: { code: "en_US" },
+                },
+              }),
+            });
+            const tplData = await tplRes.json();
+            if (tplRes.ok && tplData.messages?.[0]?.id) {
+              return {
+                success: true,
+                messageId: tplData.messages[0].id,
+                recipientPhone: formattedTo,
+                mode: "cloud_api",
+                whatsappUrl,
+              };
+            }
+          } catch (tplErr) {
+            console.error("[WhatsApp Service] Re-engagement template attempt failed:", tplErr);
+          }
+        }
+
         return {
           success: false,
           recipientPhone: formattedTo,
@@ -253,8 +320,7 @@ export async function sendWhatsAppMediaMessage(params: {
   filename?: string;
   caption?: string;
 }): Promise<WhatsAppMessageResult> {
-  const cleanTo = params.to.replace(/\D/g, "");
-  const formattedTo = cleanTo.length === 10 ? `91${cleanTo}` : cleanTo;
+  const formattedTo = normalizeWhatsAppPhoneNumber(params.to);
   const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "1395630476965721";
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
   const whatsappUrl = `https://wa.me/${formattedTo}`;
@@ -719,11 +785,12 @@ export async function sendOrderStatusNotificationToCustomer(params: {
     direction: "outbound",
     sender: "business",
     from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
-    to: result.recipientPhone || params.customerPhone,
+    to: result.recipientPhone || normalizeWhatsAppPhoneNumber(params.customerPhone),
     customerName: params.customerName,
     text,
     timestamp: new Date().toISOString(),
-    status: "sent",
+    status: result.success ? "sent" : "failed",
+    error: result.success ? undefined : (result.error || "Failed to deliver status message"),
     orderNumber: params.orderNumber,
     type: `order_status_${params.status.toLowerCase().replace(/[\s_-]+/g, "_")}`,
     mode: result.mode,
@@ -733,6 +800,11 @@ export async function sendOrderStatusNotificationToCustomer(params: {
 
   if (!globalThis.__globalWhatsAppFeed) globalThis.__globalWhatsAppFeed = [];
   globalThis.__globalWhatsAppFeed.unshift(msgRecord);
+
+  try {
+    const { saveStoredMessage } = await import("./crm-store.server.ts");
+    saveStoredMessage(msgRecord);
+  } catch {}
 
   try {
     const { getDatabase } = await import("../../lib/mongodb.ts");

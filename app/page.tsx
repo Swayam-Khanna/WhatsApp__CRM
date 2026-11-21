@@ -91,7 +91,8 @@ interface Message {
   time: string;
   isQr?: boolean;
   qrAmount?: number;
-  status: "sent" | "delivered" | "read";
+  status: "sent" | "delivered" | "read" | "failed";
+  error?: string;
   isAutomated?: boolean;
   senderName?: string;
   date?: string;
@@ -3332,19 +3333,40 @@ export default function PrajnaaMasterCrmApp() {
           method: "POST",
           body: formData,
         })
-          .then((res) => res.json())
-          .then((data) => {
+          .then(async (res) => {
             setIsUploadingMedia(false);
-            if (data && data.success) {
+            const data = await res.json().catch(() => null);
+            if (res.ok && data && data.success) {
               toast.success(`${mediaType.toUpperCase()} sent to WhatsApp!`);
+              if (data.result?.messageId) {
+                setMessagesMap((prev) => ({
+                  ...prev,
+                  [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
+                    m.id === optimisticMsg.id ? { ...m, id: data.result.messageId, status: "sent" } : m
+                  ),
+                }));
+              }
             } else {
-              toast.error(data?.error || "Failed to dispatch media to WhatsApp");
+              const err = data?.error || data?.result?.error || "Failed to dispatch media to WhatsApp";
+              toast.error(err, { description: "Click the failed indicator in chat to retry." });
+              setMessagesMap((prev) => ({
+                ...prev,
+                [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
+                  m.id === optimisticMsg.id ? { ...m, status: "failed", error: err } : m
+                ),
+              }));
             }
           })
           .catch((err) => {
             setIsUploadingMedia(false);
             console.error("Media upload error:", err);
             toast.error("Network error uploading media");
+            setMessagesMap((prev) => ({
+              ...prev,
+              [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
+                m.id === optimisticMsg.id ? { ...m, status: "failed", error: err?.message || "Network error" } : m
+              ),
+            }));
           });
       }
       return;
@@ -3360,12 +3382,13 @@ export default function PrajnaaMasterCrmApp() {
     }
 
     const messageText = inputMessage.trim();
+    const tempId = `msg_${Date.now()}`;
     const newMsg: Message = {
-      id: `msg_${Date.now()}`,
+      id: tempId,
       sender: "business",
       text: messageText,
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      status: "read",
+      status: "sent",
     };
 
     setMessagesMap((prev) => ({
@@ -3397,20 +3420,86 @@ export default function PrajnaaMasterCrmApp() {
           orderNumber: currentCustomer.latestOrder?.orderNumber,
         }),
       })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data && data.success) {
+        .then(async (res) => {
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.success) {
             toast.success("WhatsApp message dispatched!");
+            if (data.result?.messageId) {
+              setMessagesMap((prev) => ({
+                ...prev,
+                [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
+                  m.id === tempId ? { ...m, id: data.result.messageId, status: "sent" } : m
+                ),
+              }));
+            }
           } else {
-            toast.success("WhatsApp message recorded!");
+            const errReason = data?.error || data?.result?.error || "Meta WhatsApp rejected the message.";
+            toast.error(`WhatsApp delivery issue: ${errReason}`, {
+              description: "Click the red indicator in the chat bubble to retry or open WhatsApp Web.",
+            });
+            setMessagesMap((prev) => ({
+              ...prev,
+              [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
+                m.id === tempId ? { ...m, status: "failed", error: errReason } : m
+              ),
+            }));
           }
         })
-        .catch(() => {
-          toast.success("WhatsApp message sent!");
+        .catch((err) => {
+          toast.error("Network error communicating with WhatsApp server.");
+          setMessagesMap((prev) => ({
+            ...prev,
+            [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
+              m.id === tempId ? { ...m, status: "failed", error: err?.message || "Network error" } : m
+            ),
+          }));
         });
     } else {
-      toast.success("WhatsApp message sent!");
+      toast.success("WhatsApp message recorded locally!");
     }
+  };
+
+  // Handle Retry Failed WhatsApp Message
+  const handleRetryMessage = (msg: Message) => {
+    if (!currentCustomer?.phone) return;
+    toast.info("Retrying WhatsApp delivery...");
+    fetch("/api/crm/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        to: currentCustomer.phone,
+        text: msg.text,
+        customerId: selectedCustomerId,
+        type: msg.type || "text",
+        mediaId: msg.mediaId,
+        mediaUrl: msg.mediaUrl,
+        filename: msg.filename,
+      }),
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success) {
+          toast.success("Message re-sent successfully via WhatsApp!");
+          setMessagesMap((prev) => ({
+            ...prev,
+            [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
+              m.id === msg.id ? { ...m, status: "sent", error: undefined } : m
+            ),
+          }));
+        } else {
+          const cleanPhone = currentCustomer.phone.replace(/\D/g, "");
+          const formattedTo = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+          const waUrl = `https://wa.me/${formattedTo}?text=${encodeURIComponent(msg.text || "")}`;
+          window.open(waUrl, "_blank");
+          toast.info("Opened WhatsApp Direct Chat fallback.");
+        }
+      })
+      .catch(() => {
+        const cleanPhone = currentCustomer.phone.replace(/\D/g, "");
+        const formattedTo = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+        const waUrl = `https://wa.me/${formattedTo}?text=${encodeURIComponent(msg.text || "")}`;
+        window.open(waUrl, "_blank");
+      });
   };
 
   // Handle Send UPI QR Code to Chat
@@ -3421,12 +3510,14 @@ export default function PrajnaaMasterCrmApp() {
     }
     const amount = currentCustomer.latestOrder?.amount || 0;
     const amountLine = amount > 0 ? `\nTotal Amount: ₹${amount.toLocaleString("en-IN")}` : "";
+    const paymentPrompt = `Bilkul ji, yeh raha Prajnaa Market official payment QR (Official UPI: prajnaa@upi).${amountLine}\n\nKripya payment karke screenshot share kar dijiye! 🌿`;
+
     const textMsg: Message = {
       id: `msg_${Date.now()}`,
       sender: "business",
-      text: `Bilkul ji, yeh raha Prajnaa Market official payment QR (Official UPI: prajnaa@upi).${amountLine}\n\nKripya payment karke screenshot share kar dijiye! 🌿`,
+      text: paymentPrompt,
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      status: "read",
+      status: "sent",
     };
 
     const qrMsg: Message = {
@@ -3436,7 +3527,7 @@ export default function PrajnaaMasterCrmApp() {
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       isQr: true,
       qrAmount: amount,
-      status: "read",
+      status: "sent",
     };
 
     setMessagesMap((prev) => ({
@@ -3444,7 +3535,29 @@ export default function PrajnaaMasterCrmApp() {
       [selectedCustomerId]: [...(prev[selectedCustomerId] || []), textMsg, qrMsg],
     }));
 
-    toast.success("Prajnaa UPI QR Card sent to customer!");
+    // Dispatch payment prompt directly to customer's WhatsApp
+    if (currentCustomer.phone) {
+      fetch("/api/crm/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          to: currentCustomer.phone,
+          text: paymentPrompt,
+          customerId: selectedCustomerId,
+        }),
+      })
+        .then(async (res) => {
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.success) {
+            toast.success("Prajnaa UPI QR & Payment prompt dispatched to WhatsApp!");
+          } else {
+            toast.error(data?.error || "Failed to deliver UPI details to customer's WhatsApp");
+          }
+        })
+        .catch(console.error);
+    } else {
+      toast.success("Prajnaa UPI QR Card sent to customer!");
+    }
   };
 
   // Handle Send Prajnaa Store / Farm Location to Chat
@@ -7690,7 +7803,33 @@ export default function PrajnaaMasterCrmApp() {
 
                             <div className="flex items-center justify-end gap-1 text-[9px] text-neutral-500 pt-0.5">
                               <span>{msg.time}</span>
-                              {isBusiness && <CheckCheck className="h-3 w-3 text-sky-500" />}
+                              {isBusiness && (
+                                msg.status === "failed" ? (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 text-[9px] text-rose-600 font-semibold cursor-pointer hover:underline"
+                                    title={msg.error || "Delivery failed. Click to retry or open WhatsApp."}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleRetryMessage(msg);
+                                    }}
+                                  >
+                                    <AlertCircle className="h-3 w-3 text-rose-600 shrink-0" />
+                                    <span>Failed</span>
+                                  </span>
+                                ) : msg.status === "read" ? (
+                                  <span title="Read by customer">
+                                    <CheckCheck className="h-3 w-3 text-sky-500 shrink-0" />
+                                  </span>
+                                ) : msg.status === "delivered" ? (
+                                  <span title="Delivered to customer phone">
+                                    <CheckCheck className="h-3 w-3 text-neutral-400 shrink-0" />
+                                  </span>
+                                ) : (
+                                  <span title="Dispatched via WhatsApp Cloud API">
+                                    <Check className="h-3 w-3 text-neutral-400 shrink-0" />
+                                  </span>
+                                )
+                              )}
                             </div>
                           </div>
                         </div>
@@ -7746,7 +7885,31 @@ export default function PrajnaaMasterCrmApp() {
 
                           <div className="flex items-center justify-end gap-1 text-[9px] text-neutral-400">
                             <span>{msg.time}</span>
-                            <CheckCheck className="h-3 w-3 text-sky-500" />
+                            {msg.status === "failed" ? (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[9px] text-rose-600 font-semibold cursor-pointer hover:underline"
+                                title={msg.error || "Delivery failed. Click to retry or open WhatsApp."}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRetryMessage(msg);
+                                }}
+                              >
+                                <AlertCircle className="h-3 w-3 text-rose-600 shrink-0" />
+                                <span>Failed</span>
+                              </span>
+                            ) : msg.status === "read" ? (
+                              <span title="Read by customer">
+                                <CheckCheck className="h-3 w-3 text-sky-500 shrink-0" />
+                              </span>
+                            ) : msg.status === "delivered" ? (
+                              <span title="Delivered to customer phone">
+                                <CheckCheck className="h-3 w-3 text-neutral-400 shrink-0" />
+                              </span>
+                            ) : (
+                              <span title="Dispatched via WhatsApp Cloud API">
+                                <Check className="h-3 w-3 text-neutral-400 shrink-0" />
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>

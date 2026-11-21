@@ -14,10 +14,20 @@ import { crmMessages } from "../../../../backend/schema/crm.ts";
 import { eq, or, ilike } from "drizzle-orm";
 import {
   saveStoredMessage,
+  updateStoredMessageStatus,
   resurrectContact,
   getStoredMessages,
 } from "../../../../backend/lib/crm-store.server.ts";
-import { safeCompare } from "../../../../backend/lib/server-auth.ts";
+import * as crypto from "crypto";
+
+function safeCompare(a: string, b: string): boolean {
+  if (typeof a !== "string" || typeof b !== "string") {
+    return false;
+  }
+  const hashA = crypto.createHash("sha256").update(Buffer.from(a)).digest();
+  const hashB = crypto.createHash("sha256").update(Buffer.from(b)).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
 import { enforceRateLimit, RATE_LIMIT_TIERS } from "../../../../backend/lib/distributed-rate-limiter.ts";
 import {
   claimMessageForProcessing,
@@ -508,15 +518,7 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
     console.log(`[WhatsApp Webhook] Message ${st.messageId} status update: ${st.status}`);
 
     // Update in-memory & disk feed (without downgrading status)
-    const existing = (globalThis.__globalWhatsAppFeed || []).find((m: any) => m.id === st.messageId);
-    if (existing) {
-      const currentRank = statusRank[existing.status] || 0;
-      const newRank = statusRank[st.status] || 0;
-      if (newRank >= currentRank) {
-        existing.status = st.status;
-        saveStoredMessage(existing);
-      }
-    }
+    updateStoredMessageStatus(st.messageId, st.status, st.error);
 
     // Update MongoDB Atlas
     if (db) {
