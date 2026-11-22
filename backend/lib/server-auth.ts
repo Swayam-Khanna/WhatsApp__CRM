@@ -215,9 +215,22 @@ export async function requireUser(
 export async function requireAdmin(
   req: Request | any
 ): Promise<{ user: AuthUser; response?: never } | { user?: never; response: Response }> {
-  // Machine-to-machine cron key support (requires explicitly configured ADMIN_API_SECRET)
-  const adminKey = req.headers?.get ? (req.headers.get("x-admin-key") || req.headers.get("x-admin-secret")) : null;
-  const configuredSecret = (process.env.ADMIN_API_SECRET || "").trim();
+  // Machine-to-machine cron / integration key support (supports ADMIN_API_SECRET, CRM_INTEGRATION_SECRET, WHATSAPP_CRM_API_KEY)
+  const bearerHeader = req.headers?.get ? req.headers.get("authorization") : null;
+  const bearerToken = bearerHeader?.startsWith("Bearer ") ? bearerHeader.slice(7) : null;
+  const adminKey = req.headers?.get
+    ? (req.headers.get("x-admin-key") ||
+       req.headers.get("x-admin-secret") ||
+       req.headers.get("x-crm-integration-secret") ||
+       req.headers.get("x-crm-api-key") ||
+       bearerToken)
+    : null;
+  const configuredSecret = (
+    process.env.ADMIN_API_SECRET ||
+    process.env.CRM_INTEGRATION_SECRET ||
+    process.env.WHATSAPP_CRM_API_KEY ||
+    ""
+  ).trim();
   if (configuredSecret && adminKey && safeCompare(adminKey, configuredSecret)) {
     return {
       user: {

@@ -280,7 +280,11 @@ export async function syncOrderToWhatsAppCrm(
   ).replace(/\/$/, "");
 
   const endpoint = `${crmBaseUrl}/api/crm/orders`;
-  const apiKey = options.apiKey || process.env.WHATSAPP_CRM_API_KEY;
+  const apiKey =
+    options.apiKey ||
+    process.env.WHATSAPP_CRM_API_KEY ||
+    process.env.CRM_INTEGRATION_SECRET ||
+    process.env.ADMIN_API_SECRET;
   const timeoutMs = options.timeoutMs || 8000;
 
   let attempts = 1;
@@ -298,6 +302,9 @@ export async function syncOrderToWhatsAppCrm(
 
     if (apiKey) {
       headers["x-crm-api-key"] = apiKey;
+      headers["x-crm-integration-secret"] = apiKey;
+      headers["x-admin-key"] = apiKey;
+      headers["authorization"] = `Bearer ${apiKey}`;
     }
 
     const controller = new AbortController();

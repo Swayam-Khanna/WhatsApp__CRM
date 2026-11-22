@@ -134,7 +134,10 @@ export function formatIndianPhoneDisplay(clean10: string): string {
  * Allows CRM_INTEGRATION_SECRET or WHATSAPP_CRM_API_KEY.
  */
 export function verifyIntegrationSecret(providedSecret?: string | null): boolean {
-  const configuredSecret = process.env.CRM_INTEGRATION_SECRET || process.env.WHATSAPP_CRM_API_KEY;
+  const configuredSecret =
+    process.env.CRM_INTEGRATION_SECRET ||
+    process.env.ADMIN_API_SECRET ||
+    process.env.WHATSAPP_CRM_API_KEY;
 
   // In production or test environment with configured secret, enforce exact match
   if (configuredSecret) {

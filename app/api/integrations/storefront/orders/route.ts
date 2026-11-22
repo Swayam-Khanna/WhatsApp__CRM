@@ -37,8 +37,20 @@ export async function POST(req: any) {
   try {
     // 1. Verify Authentication Secret
     const headerSecret =
-      (typeof req.headers?.get === "function" ? req.headers.get("x-crm-integration-secret") : req.headers?.["x-crm-integration-secret"]) ||
-      (typeof req.headers?.get === "function" ? req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") : req.headers?.["authorization"]?.replace(/^Bearer\s+/i, "")) ||
+      (typeof req.headers?.get === "function"
+        ? (req.headers.get("x-crm-integration-secret") ||
+           req.headers.get("x-admin-key") ||
+           req.headers.get("x-admin-secret") ||
+           req.headers.get("x-crm-api-key"))
+        : null) ||
+      (typeof req.headers?.get === "function"
+        ? req.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
+        : null) ||
+      req.headers?.["x-crm-integration-secret"] ||
+      req.headers?.["x-admin-key"] ||
+      req.headers?.["x-admin-secret"] ||
+      req.headers?.["x-crm-api-key"] ||
+      req.headers?.["authorization"]?.replace(/^Bearer\s+/i, "") ||
       null;
 
     if (!verifyIntegrationSecret(headerSecret)) {
@@ -47,7 +59,7 @@ export async function POST(req: any) {
           success: false,
           error: "UNAUTHORIZED",
           message:
-            "Invalid or missing integration secret. Provide the secret in header 'x-crm-integration-secret' or 'Authorization: Bearer <secret>'.",
+            "Invalid or missing integration secret. Provide the secret in header 'x-crm-integration-secret', 'x-admin-key', or 'Authorization: Bearer <secret>'.",
         },
         {
           status: 401,

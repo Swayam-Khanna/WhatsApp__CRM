@@ -160,15 +160,35 @@ export async function GET() {
  */
 export async function POST(req: Request) {
   try {
-    // 1. Authenticate if WHATSAPP_CRM_API_KEY or CRM_INTEGRATION_SECRET is configured
-    const configuredSecret = process.env.WHATSAPP_CRM_API_KEY || process.env.CRM_INTEGRATION_SECRET;
-    if (configuredSecret) {
+    // 1. Authenticate if WHATSAPP_CRM_API_KEY / CRM_INTEGRATION_SECRET / ADMIN_API_SECRET is configured
+    const expectedApiKey = (
+      process.env.WHATSAPP_CRM_API_KEY ||
+      process.env.CRM_INTEGRATION_SECRET ||
+      process.env.ADMIN_API_SECRET ||
+      ""
+    ).trim();
+    if (expectedApiKey) {
       const authHeader =
         req.headers.get("x-crm-api-key") ||
         req.headers.get("x-crm-integration-secret") ||
+        req.headers.get("x-admin-key") ||
+        req.headers.get("x-admin-secret") ||
         req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
 
-      if (!authHeader || (authHeader.trim() !== configuredSecret.trim() && authHeader.trim() !== process.env.CRM_INTEGRATION_SECRET?.trim() && authHeader.trim() !== process.env.WHATSAPP_CRM_API_KEY?.trim())) {
+      const allowedSecrets = [
+        expectedApiKey,
+        process.env.CRM_INTEGRATION_SECRET?.trim(),
+        process.env.ADMIN_API_SECRET?.trim(),
+        process.env.WHATSAPP_CRM_API_KEY?.trim(),
+      ].filter(Boolean);
+
+      if (!authHeader || !allowedSecrets.includes(authHeader.trim())) {
+        return Response.json(
+          { error: "Unauthorized: Invalid or missing CRM API key/secret", code: "UNAUTHORIZED" },
+          { status: 401, headers: CORS_HEADERS }
+        );
+      }
+    }
         return Response.json(
           { error: "Unauthorized: Invalid or missing CRM API key/secret", code: "UNAUTHORIZED" },
           { status: 401, headers: CORS_HEADERS }
