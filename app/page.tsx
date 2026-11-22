@@ -1697,6 +1697,15 @@ export default function PrajnaaMasterCrmApp() {
     }
   };
 
+  // Auto-synchronize live products when opening Products tab or when list is empty
+  useEffect(() => {
+    if (isAuthenticated) {
+      if (activeNav === "products" || productsList.length === 0) {
+        syncProductsCatalog(false);
+      }
+    }
+  }, [isAuthenticated, activeNav]);
+
   // Load persistent team, 24-hour session, authoritative products, & sync checkout orders
   useEffect(() => {
     if (typeof window !== "undefined") {

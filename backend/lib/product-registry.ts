@@ -988,6 +988,7 @@ export async function saveProductToRegistry(prodData: Partial<AuthoritativeProdu
   try {
     const mongo = await withTimeout(getDatabase(), 1500, null);
     if (mongo) {
+      await mongo.collection("crm_deleted_products").deleteMany({ $or: [{ id }, { slug }] }).catch(() => {});
       await mongo.collection("crm_products").updateOne(
         { $or: [{ id }, { slug }] },
         { $set: productRecord },
@@ -1196,15 +1197,27 @@ export async function clearAllCrmProducts(): Promise<boolean> {
   if (globalThis.__crmLiveProducts) {
     globalThis.__crmLiveProducts.clear();
   }
-  if (!globalThis.__crmDeletedProductIds) {
-    globalThis.__crmDeletedProductIds = new Set();
-  }
+  const deletedIds = globalThis.__crmDeletedProductIds || (globalThis.__crmDeletedProductIds = new Set<string>());
 
-  // MongoDB wipe
+  // Blacklist all base catalog IDs so they do not resurrect
+  BASE_HIMALAYAN_PRODUCTS.forEach((p) => {
+    deletedIds.add(p.id);
+    if (p.slug) deletedIds.add(p.slug);
+  });
+  staticCatalog.forEach((sp: any) => {
+    if (sp.id) deletedIds.add(sp.id);
+    if (sp.slug) deletedIds.add(sp.slug);
+  });
+
+  // MongoDB wipe & persist deleted IDs
   try {
     const mongo = await withTimeout(getDatabase(), 1000, null);
     if (mongo) {
       await mongo.collection("crm_products").deleteMany({});
+      const toDeleteDocs = Array.from(deletedIds).map((id) => ({ id, deletedAt: new Date() }));
+      if (toDeleteDocs.length > 0) {
+        await mongo.collection("crm_deleted_products").insertMany(toDeleteDocs, { ordered: false }).catch(() => {});
+      }
     }
   } catch {}
 
