@@ -5,6 +5,7 @@ import {
   saveProductToRegistry,
   updateProductStockInRegistry,
   deleteProductFromRegistry,
+  clearAllCrmProducts,
 } from "../../../../backend/lib/product-registry.ts";
 import { getAppBaseUrl } from "../../../../backend/lib/smart-assistant.server.ts";
 
@@ -104,11 +105,26 @@ export async function PATCH(req: NextRequest) {
 
 /**
  * DELETE /api/crm/products
- * Deletes a product from live catalog across all feeds.
+ * Deletes a single product or completely clears all products from CRM catalog.
  */
 export async function DELETE(req: NextRequest) {
   try {
-    const { id } = await req.json();
+    const url = new URL(req.url);
+    const clearAll = url.searchParams.get("all") === "true";
+    if (clearAll) {
+      await clearAllCrmProducts();
+      try {
+        revalidatePath("/catalogue");
+        revalidatePath("/api/catalogue");
+      } catch {}
+      return NextResponse.json({
+        success: true,
+        message: "All products removed from CRM successfully",
+      });
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const id = body.id || url.searchParams.get("id");
     if (!id) {
       return NextResponse.json({ success: false, error: "Product id is required" }, { status: 400 });
     }

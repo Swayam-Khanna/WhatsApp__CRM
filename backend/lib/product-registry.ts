@@ -1188,3 +1188,36 @@ export async function deleteProductFromRegistry(id: string): Promise<boolean> {
 
   return true;
 }
+
+/**
+ * Completely clears all products from CRM registry across live storage and memory
+ */
+export async function clearAllCrmProducts(): Promise<boolean> {
+  if (globalThis.__crmLiveProducts) {
+    globalThis.__crmLiveProducts.clear();
+  }
+  if (!globalThis.__crmDeletedProductIds) {
+    globalThis.__crmDeletedProductIds = new Set();
+  }
+
+  // MongoDB wipe
+  try {
+    const mongo = await withTimeout(getDatabase(), 1000, null);
+    if (mongo) {
+      await mongo.collection("crm_products").deleteMany({});
+    }
+  } catch {}
+
+  // PostgreSQL archive all
+  try {
+    await withTimeout(
+      db
+        .update(farmerProducts)
+        .set({ status: "archived", updatedAt: new Date() }),
+      1500,
+      null
+    );
+  } catch {}
+
+  return true;
+}

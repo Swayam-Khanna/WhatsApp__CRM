@@ -993,23 +993,8 @@ const getOrderStatusRank = (status?: string): number => {
   }
 };
 
-// Initial Products Data (All 14 Authoritative Himalayan Store Items with Real Photographs)
-const INITIAL_PRODUCTS: ProductItem[] = [
-  { id: "himalayan-dried-apricots", name: "Himalayan Dried Apricots (Red)", price: 999, stock: "Pre-Order", image: "/assets/cat-dryfruits.jpg", category: "Dry Fruits", unitsLeft: 0, origin: "Sham Valley Orchard, Ladakh", sku: "PM-APR-500", weight: "500 gm" },
-  { id: "walnuts", name: "Himalayan Mountain Walnuts", price: 604, stock: "Pre-Order", image: "/assets/cat-nuts.jpg", category: "Dry Fruits", unitsLeft: 0, origin: "Kashmir Giri High Oil", sku: "PM-WAL-250", weight: "250g" },
-  { id: "organic-almonds", name: "Mamra Almonds", price: 1250, stock: "In Stock", image: "/assets/prod-almonds.jpg", category: "Dry Fruits", unitsLeft: 42, origin: "High Altitude Organic Orchards", sku: "PM-ALM-500", weight: "500 g" },
-  { id: "turmeric-powder", name: "Stone-Ground Turmeric", price: 240, stock: "In Stock", image: "/assets/prod-turmeric.jpg", category: "Spices", unitsLeft: 86, origin: "Lakadong High Curcumin", sku: "PM-TUR-250", weight: "250 g" },
-  { id: "mango-pickle", name: "Heirloom Mango Pickle", price: 380, stock: "In Stock", image: "/assets/prod-pickle.jpg", category: "Pickles", unitsLeft: 24, origin: "Himalayan Foothills Wood Pressed", sku: "PM-PCK-400", weight: "400 g" },
-  { id: "pink-himalayan-salt", name: "Pink Himalayan Salt", price: 180, stock: "In Stock", image: "/assets/prod-salt.jpg", category: "Salts", unitsLeft: 120, origin: "Khewra Foothills Mineral Rich", sku: "PM-SLT-500", weight: "500 g" },
-  { id: "garam-masala", name: "House Garam Masala", price: 320, stock: "In Stock", image: "/assets/prod-masala.jpg", category: "Masalas", unitsLeft: 58, origin: "Stone-Ground Whole Spices", sku: "PM-MAS-200", weight: "200 g" },
-  { id: "mixed-seeds", name: "Five-Seed Mix", price: 280, stock: "In Stock", image: "/assets/prod-seeds.jpg", category: "Seeds", unitsLeft: 96, origin: "Uttarakhand Hill Farms", sku: "PM-SED-500", weight: "500 g" },
-  { id: "california-almonds", name: "California Almonds", price: 720, stock: "Out of Stock", image: "/assets/prod-almonds.jpg", category: "Dry Fruits", unitsLeft: 0, origin: "Premium Kernels", sku: "PM-CAL-500", weight: "500 g" },
-  { id: "chilli-powder", name: "Guntur Red Chilli", price: 220, stock: "Out of Stock", image: "/assets/cat-spices.jpg", category: "Spices", unitsLeft: 0, origin: "Sun-Dried Stone Ground", sku: "PM-CHL-250", weight: "250 g" },
-  { id: "lemon-pickle", name: "Salt-Cured Lemon Pickle", price: 320, stock: "In Stock", image: "/assets/cat-pickles.jpg", category: "Pickles", unitsLeft: 42, origin: "Six-Week Sun-Aged Foothills", sku: "PM-LMN-400", weight: "400 g" },
-  { id: "black-salt", name: "Black Salt (Kala Namak)", price: 160, stock: "In Stock", image: "/assets/cat-salts.jpg", category: "Salts", unitsLeft: 86, origin: "Kiln-Fired Natural Crystals", sku: "PM-BSL-500", weight: "500 g" },
-  { id: "chai-masala", name: "Spiced Chai Masala", price: 260, stock: "In Stock", image: "/assets/cat-spices.jpg", category: "Masalas", unitsLeft: 24, origin: "Pahari Cardamom & Clove", sku: "PM-CHM-150", weight: "150 g" },
-  { id: "chia-seeds", name: "Black Chia Seeds", price: 220, stock: "In Stock", image: "/assets/cat-seeds.jpg", category: "Seeds", unitsLeft: 120, origin: "High Altitude Organic Cultivation", sku: "PM-CHI-250", weight: "250 g" },
-];
+// Initial Products Data (Production empty state - no products pre-populated in CRM)
+const INITIAL_PRODUCTS: ProductItem[] = [];
 
 // Initial Shipments Data (Production empty state - consignments populate from actual orders)
 const INITIAL_SHIPMENTS: any[] = [];
@@ -1468,40 +1453,27 @@ export default function PrajnaaMasterCrmApp() {
   const [editTrackingNumber, setEditTrackingNumber] = useState<string>("");
   const [invoiceTaxMode, setInvoiceTaxMode] = useState<"auto" | "inter" | "intra">("inter");
 
-  // State: Products & Stock Inventory Management
+  // State: Products & Stock Inventory Management (clean empty state)
   const [productsList, setProductsList] = useState<ProductItem[]>(() => {
     if (typeof window !== "undefined") {
       try {
+        const isCleaned = localStorage.getItem("prajnaa_crm_clean_products_state_v1");
+        if (!isCleaned) {
+          localStorage.removeItem("prajnaa_crm_products");
+          localStorage.removeItem("prajnaa_crm_manual_products");
+          localStorage.setItem("prajnaa_crm_clean_products_state_v1", "true");
+          return [];
+        }
         const saved = localStorage.getItem("prajnaa_crm_products");
-        const manualSaved = localStorage.getItem("prajnaa_crm_manual_products");
-        let initialList: ProductItem[] = [];
         if (saved) {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            // Upgrade any emoji-only image fields to real Himalayan catalog photos
-            initialList = parsed.map((p) => ({
-              ...p,
-              channel: p.channel || (p.isCrmOnly ? "crm_only" : "central"),
-              image: p.image && (p.image.startsWith("/") || p.image.startsWith("http")) ? p.image : (REAL_PRODUCT_IMAGES[p.id] || "/assets/cat-dryfruits.jpg")
-            }));
+            return parsed;
           }
         }
-        if (manualSaved) {
-          try {
-            const manualParsed: ProductItem[] = JSON.parse(manualSaved);
-            if (Array.isArray(manualParsed)) {
-              manualParsed.forEach((m) => {
-                if (!initialList.some((p) => p.id === m.id || (m.sku && p.sku === m.sku))) {
-                  initialList.push({ ...m, isCrmOnly: true, channel: "crm_only" });
-                }
-              });
-            }
-          } catch {}
-        }
-        if (initialList.length > 0) return initialList;
       } catch {}
     }
-    return INITIAL_PRODUCTS;
+    return [];
   });
   const [productStockFilter, setProductStockFilter] = useState<string>("all");
   const [productSearch, setProductSearch] = useState<string>("");
@@ -1693,9 +1665,8 @@ export default function PrajnaaMasterCrmApp() {
           } catch {}
         }
         if (mappedCentral.length === 0) {
-          mappedCentral = INITIAL_PRODUCTS.map((p) => ({ ...p, isCrmOnly: false, channel: "central" as const }));
+          sourceName = "Empty Catalog (0 products)";
         }
-        sourceName = "Cached Catalog";
       }
 
       // Non-destructive merge: Central website products + manual CRM-exclusive items
@@ -1835,8 +1806,7 @@ export default function PrajnaaMasterCrmApp() {
         })
         .catch(() => {});
 
-      // 1. Fetch live authoritative product catalogue from central website & merge CRM-exclusive products
-      syncProductsCatalog(false);
+
 
       // 2. Sync CRM Orders from API & LocalStorage
       const syncCrmOrders = async () => {
@@ -10462,6 +10432,26 @@ export default function PrajnaaMasterCrmApp() {
                   <span>{isSyncingProducts ? "Syncing..." : "Sync Products"}</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm("Are you sure you want to remove all products from the CRM?")) {
+                      setProductsList([]);
+                      if (typeof window !== "undefined") {
+                        localStorage.removeItem("prajnaa_crm_products");
+                        localStorage.removeItem("prajnaa_crm_manual_products");
+                      }
+                      fetch("/api/crm/products?all=true", { method: "DELETE" }).catch(() => {});
+                      toast.success("All products removed from CRM.");
+                    }
+                  }}
+                  className="px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 font-bold text-xs transition flex items-center gap-1.5 cursor-pointer shrink-0 shadow-2xs"
+                  title="Remove all products from CRM"
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+                  <span>Clear All Products</span>
+                </button>
+
                 <a
                   href="/catalogue"
                   target="_blank"
@@ -10756,6 +10746,40 @@ export default function PrajnaaMasterCrmApp() {
                         </td>
                       </tr>
                     ))}
+                    {productsList.filter((p) => {
+                      if (productStockFilter === "website") {
+                        if (p.isCrmOnly) return false;
+                      } else if (productStockFilter === "crm_only") {
+                        if (!p.isCrmOnly) return false;
+                      } else if (productStockFilter !== "all" && p.stock !== productStockFilter) {
+                        return false;
+                      }
+
+                      if (productSearch) {
+                        const q = productSearch.toLowerCase();
+                        return (
+                          p.name.toLowerCase().includes(q) ||
+                          p.category.toLowerCase().includes(q) ||
+                          p.origin.toLowerCase().includes(q) ||
+                          (p.sku && p.sku.toLowerCase().includes(q))
+                        );
+                      }
+                      return true;
+                    }).length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="p-12 text-center">
+                          <Package className="h-10 w-10 mx-auto text-neutral-300 dark:text-slate-600 mb-2" />
+                          <p className="text-sm font-semibold text-neutral-700 dark:text-slate-300">
+                            No products in CRM catalog
+                          </p>
+                          <p className="text-xs text-neutral-400 dark:text-slate-500 mt-1">
+                            {productSearch || productStockFilter !== "all"
+                              ? "No products match the selected filters."
+                              : "All CRM products have been cleared (0 products). Click '+ Add Product' to add a product or 'Sync Products' to fetch from website."}
+                          </p>
+                        </td>
+                      </tr>
+                    )}
                 </tbody>
               </table>
               </div>
