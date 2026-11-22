@@ -189,12 +189,6 @@ export async function POST(req: Request) {
         );
       }
     }
-        return Response.json(
-          { error: "Unauthorized: Invalid or missing CRM API key/secret", code: "UNAUTHORIZED" },
-          { status: 401, headers: CORS_HEADERS }
-        );
-      }
-    }
 
     const newOrder = await req.json();
 
