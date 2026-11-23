@@ -120,3 +120,15 @@ export function maskPan(panOrEncrypted: string): string {
 
   return `${pan.slice(0, 2)}****${pan.slice(-2)}`;
 }
+
+/**
+ * Constant-time comparison using SHA-256 digests to prevent timing attacks.
+ */
+export function safeCompare(a: string, b: string): boolean {
+  if (typeof a !== "string" || typeof b !== "string") {
+    return false;
+  }
+  const hashA = crypto.createHash("sha256").update(Buffer.from(a)).digest();
+  const hashB = crypto.createHash("sha256").update(Buffer.from(b)).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}

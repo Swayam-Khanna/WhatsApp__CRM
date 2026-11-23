@@ -8,6 +8,7 @@ import {
 } from "../../../../backend/lib/whatsapp.server.ts";
 import { processSmartCustomerReply } from "../../../../backend/lib/smart-assistant.server.ts";
 import { evaluateWhatsAppOrderWorkflow } from "../../../../backend/lib/whatsapp-order-service.server.ts";
+import { processAiShoppingAssistantMessage } from "../../../../backend/lib/ai-shopping-assistant.server.ts";
 import { getDatabase } from "../../../../lib/mongodb.ts";
 import { db as pgDb, isPostgresAvailable } from "../../../../backend/db.ts";
 import { crmMessages } from "../../../../backend/schema/crm.ts";
@@ -245,11 +246,11 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
       ? (msg.toPhone || "")
       : (process.env.ADMIN_WHATSAPP_NUMBER || "918091265690");
 
-    // 1. Evaluate dedicated WhatsApp Order Creation Workflow
-    let orderWorkflowResult: any = null;
+    // 1. Evaluate Advanced AI Shopping & Customer Support Assistant
+    let botResult: any = null;
     if (!isAdminSender && !isOutboundFromPhone) {
       try {
-        orderWorkflowResult = await evaluateWhatsAppOrderWorkflow({
+        const aiResult = await processAiShoppingAssistantMessage({
           customerPhone: msg.fromPhone,
           customerText: msg.text,
           customerName: msg.customerName,
@@ -257,30 +258,47 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
           reqHost,
         });
 
-        if (orderWorkflowResult?.isOrderWorkflow && fromClean) {
-          globalThis.__crmHumanTakeoverSessions?.delete(fromClean);
+        if (aiResult.shouldSend && aiResult.replyText) {
+          botResult = {
+            replyText: aiResult.replyText,
+            shouldSend: true,
+            intent: aiResult.orderCreated ? ("order_placement" as any) : ("product_enquiry" as any),
+            updatedCustomerName: msg.customerName,
+            handoffRequired: aiResult.handoffActive,
+          };
         }
-      } catch (orderEvalErr) {
-        console.warn("[WhatsApp Webhook] Order workflow evaluation note:", orderEvalErr);
-      }
-    }
+      } catch (aiErr) {
+        console.warn("[WhatsApp Webhook] AI Shopping Assistant evaluation note:", aiErr);
+        // Fallback to legacy workflow or smart customer reply
+        try {
+          const orderWorkflowResult = await evaluateWhatsAppOrderWorkflow({
+            customerPhone: msg.fromPhone,
+            customerText: msg.text,
+            customerName: msg.customerName,
+            messageId: msg.id,
+            reqHost,
+          });
 
-    // 2. Fallback to smart assistant engine if message is not an active order workflow
-    const botResult = (!isAdminSender && !isOutboundFromPhone)
-      ? (orderWorkflowResult?.isOrderWorkflow && orderWorkflowResult.replyText
-          ? {
+          if (orderWorkflowResult?.isOrderWorkflow && orderWorkflowResult.replyText) {
+            botResult = {
               replyText: orderWorkflowResult.replyText,
               shouldSend: true,
               intent: "order_placement" as any,
               updatedCustomerName: msg.customerName,
-            }
-          : await processSmartCustomerReply({
+            };
+          } else {
+            botResult = await processSmartCustomerReply({
               customerPhone: msg.fromPhone,
               customerText: msg.text,
               customerName: msg.customerName,
               reqHost,
-            }))
-      : null;
+            });
+          }
+        } catch (fallbackErr) {
+          console.error("[WhatsApp Webhook] Bot fallback error:", fallbackErr);
+        }
+      }
+    }
 
 
     const resolvedCustomerName =

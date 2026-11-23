@@ -20,6 +20,7 @@ import {
   saveStoredCustomerMeta,
   resurrectContact,
 } from "../../../../backend/lib/crm-store.server.ts";
+import { safeCompare } from "../../../../backend/lib/crypto.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -180,9 +181,11 @@ export async function POST(req: Request) {
         process.env.CRM_INTEGRATION_SECRET?.trim(),
         process.env.ADMIN_API_SECRET?.trim(),
         process.env.WHATSAPP_CRM_API_KEY?.trim(),
-      ].filter(Boolean);
+      ].filter(Boolean) as string[];
 
-      if (!authHeader || !allowedSecrets.includes(authHeader.trim())) {
+      const isAuthorized = authHeader && allowedSecrets.some((s) => safeCompare(authHeader.trim(), s));
+
+      if (!isAuthorized) {
         return Response.json(
           { error: "Unauthorized: Invalid or missing CRM API key/secret", code: "UNAUTHORIZED" },
           { status: 401, headers: CORS_HEADERS }

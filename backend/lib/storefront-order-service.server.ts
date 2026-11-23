@@ -15,6 +15,7 @@
  * - Multi-tier persistence: Memory, Disk, MongoDB Atlas, PostgreSQL
  */
 
+import { safeCompare } from "./crypto.ts";
 import { getDatabase } from "../../lib/mongodb.ts";
 import {
   db as pgDb,
@@ -58,19 +59,29 @@ export interface StorefrontOrderPayload {
   customerPhone?: string;
   customer_email?: string;
   customerEmail?: string;
-  delivery_address: string;
-  deliveryAddress?: string;
+  whatsapp_number?: string;
+  whatsappNumber?: string;
+  delivery_address: string | Record<string, any>;
+  deliveryAddress?: string | Record<string, any>;
   city?: string;
   state?: string;
-  pincode: string;
+  pincode?: string;
+  pin_code?: string;
+  postal_code?: string;
   delivery_instructions?: string;
   deliveryInstructions?: string;
   items: StorefrontOrderItemInput[];
   subtotal: number;
   discount?: number;
+  discount_amount?: number;
+  discountAmount?: number;
   delivery_charge?: number;
   deliveryCharge?: number;
+  shipping_fee?: number;
+  shippingFee?: number;
   tax?: number;
+  tax_amount?: number;
+  taxAmount?: number;
   total_amount: number;
   totalAmount?: number;
   currency?: string;
@@ -82,12 +93,12 @@ export interface StorefrontOrderPayload {
   paymentTransactionId?: string | null;
   order_created_at?: string;
   orderCreatedAt?: string;
-  whatsapp_notification_consent?: boolean;
-  whatsappNotificationConsent?: boolean;
   is_preorder?: boolean;
   isPreorder?: boolean;
   order_type?: string;
   orderType?: string;
+  whatsapp_notification_consent?: boolean;
+  whatsappNotificationConsent?: boolean;
 }
 
 export interface NormalizedStorefrontItem {
@@ -101,6 +112,7 @@ export interface NormalizedStorefrontItem {
   total: number;
   totalPaise: number;
   weight: string;
+  variantName: string;
 }
 
 export interface ValidationResult {
@@ -135,38 +147,34 @@ export function formatIndianPhoneDisplay(clean10: string): string {
 
 /**
  * Validates incoming integration secret against configured server environment variables.
- * Allows CRM_INTEGRATION_SECRET or WHATSAPP_CRM_API_KEY.
+ * Uses constant-time comparison (safeCompare) to prevent timing attacks.
+ * Allows CRM_INTEGRATION_SECRET, ADMIN_API_SECRET, or WHATSAPP_CRM_API_KEY.
  */
 export function verifyIntegrationSecret(providedSecret?: string | null): boolean {
-  const configuredSecret =
-    process.env.CRM_INTEGRATION_SECRET ||
-    process.env.ADMIN_API_SECRET ||
-    process.env.WHATSAPP_CRM_API_KEY;
-
-  // In production or test environment with configured secret, enforce exact match
-  if (configuredSecret) {
-    if (!providedSecret) return false;
-    return providedSecret.trim() === configuredSecret.trim();
+  if (!providedSecret || typeof providedSecret !== "string" || !providedSecret.trim()) {
+    return false;
   }
 
-  // Accepted standard integration secrets when CRM_INTEGRATION_SECRET is not explicitly set in .env
-  const fallbackSecrets = [
-    "prajnaa_storefront_crm_secret_2026",
-    "prajnaa_storefront_crm_secret_dev",
-    "test_storefront_crm_secret_xyz123",
-    process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN,
-    "prajnaa_whatsapp_verify_token",
-    process.env.BETTER_AUTH_SECRET,
-  ].filter(Boolean);
+  const cleanProvided = providedSecret.trim();
 
-  if (providedSecret && fallbackSecrets.some((s) => s && providedSecret.trim() === (s as string).trim())) {
-    return true;
+  // Read server-side environment variables
+  const configuredSecrets = [
+    process.env.CRM_INTEGRATION_SECRET,
+    process.env.ADMIN_API_SECRET,
+    process.env.WHATSAPP_CRM_API_KEY,
+  ]
+    .map((s) => (s || "").trim())
+    .filter(Boolean);
+
+  if (configuredSecrets.length > 0) {
+    return configuredSecrets.some((secret) => safeCompare(cleanProvided, secret));
   }
 
-  // If running in development or test mode with no secret set, allow fallback dev secret
+  // Non-production test environment fallback only when no environment secret was configured
   if (process.env.NODE_ENV !== "production" || process.env.TEST_MODE === "true") {
-    const devFallbackSecret = "prajnaa_storefront_crm_secret_dev";
-    return providedSecret === devFallbackSecret;
+    if (process.env.TEST_CRM_SECRET) {
+      return safeCompare(cleanProvided, process.env.TEST_CRM_SECRET.trim());
+    }
   }
 
   return false;
@@ -209,7 +217,7 @@ export async function validateStorefrontOrder(
     };
   }
 
-  // 3. Customer Phone
+  // 3. Customer Phone & WhatsApp Number
   const rawPhone = (body.customer_phone || body.customerPhone || "").toString().trim();
   const cleanPhone = cleanIndianPhone(rawPhone);
   if (!cleanPhone || cleanPhone.length !== 10 || !/^[6-9]\d{9}$/.test(cleanPhone)) {
@@ -219,6 +227,21 @@ export async function validateStorefrontOrder(
       errorCode: "INVALID_PHONE_NUMBER",
       errorMessage: "Field 'customer_phone' must be a valid 10-digit Indian mobile number.",
     };
+  }
+
+  const rawWa = (body.whatsapp_number || body.whatsappNumber || "").toString().trim();
+  let cleanWaPhone = cleanPhone;
+  if (rawWa) {
+    const parsedWa = cleanIndianPhone(rawWa);
+    if (!parsedWa || parsedWa.length !== 10 || !/^[6-9]\d{9}$/.test(parsedWa)) {
+      return {
+        valid: false,
+        statusCode: 400,
+        errorCode: "INVALID_WHATSAPP_NUMBER",
+        errorMessage: "Field 'whatsapp_number' must be a valid 10-digit Indian mobile number (e.g. 9816012345 or 919816012345).",
+      };
+    }
+    cleanWaPhone = parsedWa;
   }
 
   // 4. Delivery Address & Pincode handling (supports string or object)
@@ -353,7 +376,13 @@ export async function validateStorefrontOrder(
 
     const resolvedName = matchedProduct?.name || productName || productId;
     const resolvedSlug = matchedProduct?.slug || (productName || productId).toLowerCase().replace(/[^a-z0-9]+/g, "-");
-    const variantName = (item.variant_name || item.variantName || matchedProduct?.variants[0]?.name || "Standard Pack").toString();
+    const variantName = (
+      item.variant_name ||
+      item.variantName ||
+      item.variant ||
+      matchedProduct?.variants?.[0]?.name ||
+      "Standard Pack"
+    ).toString().trim();
     const sku = (item.sku || matchedProduct?.sku || `PM-${resolvedSlug.substring(0, 3).toUpperCase()}-SF`).toString();
 
     const lineTotal = item.line_total !== undefined
@@ -385,6 +414,7 @@ export async function validateStorefrontOrder(
       total: lineTotal,
       totalPaise: Math.round(lineTotal * 100),
       weight: variantName,
+      variantName,
     });
   }
 
@@ -415,9 +445,30 @@ export async function validateStorefrontOrder(
     };
   }
 
-  // 8. Payment & Delivery Defaults
-  const paymentMethod = (body.payment_method || body.paymentMethod || "COD").toString().toUpperCase();
-  const paymentStatus = (body.payment_status || body.paymentStatus || "pending").toString().toLowerCase();
+  // 8. Preorder & Order Type
+  const isPreorder = Boolean(
+    body.is_preorder ??
+    body.isPreorder ??
+    (body.order_type === "preorder" || body.orderType === "preorder")
+  );
+  const rawOrderType = (body.order_type || body.orderType || (isPreorder ? "preorder" : "standard")).toString().trim().toLowerCase();
+  const orderType = rawOrderType === "preorder" || isPreorder ? "preorder" : "standard";
+
+  // 9. Payment & Delivery Defaults
+  const rawPaymentMethod = (body.payment_method || body.paymentMethod || "COD").toString().trim();
+  const paymentMethodUpper = rawPaymentMethod.toUpperCase();
+  const lowerPm = rawPaymentMethod.toLowerCase();
+
+  const rawPaymentStatus = (body.payment_status || body.paymentStatus || "pending").toString().trim().toLowerCase();
+  let paymentStatusResolved = rawPaymentStatus;
+  // COD orders must NEVER be marked as paid
+  if (
+    (lowerPm.includes("cod") || lowerPm.includes("cash_on_delivery")) &&
+    (paymentStatusResolved === "paid" || paymentStatusResolved === "success" || paymentStatusResolved === "collected")
+  ) {
+    paymentStatusResolved = "pending";
+  }
+
   const currency = (body.currency || "INR").toString().toUpperCase();
   const whatsappConsent = body.whatsapp_notification_consent !== false && body.whatsappNotificationConsent !== false;
 
@@ -428,6 +479,8 @@ export async function validateStorefrontOrder(
       customerName,
       customerPhone: cleanPhone,
       formattedPhone: formatIndianPhoneDisplay(cleanPhone),
+      whatsappNumber: cleanWaPhone,
+      formattedWaPhone: formatIndianPhoneDisplay(cleanWaPhone),
       customerEmail: (body.customer_email || body.customerEmail || "").toString().trim(),
       deliveryAddress: deliveryAddressStr,
       city: extractedCity,
@@ -441,13 +494,13 @@ export async function validateStorefrontOrder(
       tax,
       totalAmount: providedTotal,
       currency,
-      paymentMethod,
-      paymentStatus,
+      paymentMethod: paymentMethodUpper,
+      paymentStatus: paymentStatusResolved,
+      isPreorder,
+      orderType,
       paymentTransactionId: body.payment_transaction_id || body.paymentTransactionId || null,
       orderCreatedAt: body.order_created_at || body.orderCreatedAt || new Date().toISOString(),
       whatsappNotificationConsent: whatsappConsent,
-      isPreorder: Boolean(body.is_preorder ?? body.isPreorder ?? false),
-      orderType: (body.order_type || body.orderType || (Boolean(body.is_preorder ?? body.isPreorder) ? "preorder" : "regular")).toString(),
     },
   };
 }
@@ -487,6 +540,7 @@ export async function findExistingStorefrontOrder(
 export async function matchOrCreateCustomer(data: {
   cleanPhone: string;
   formattedPhone: string;
+  whatsappPhone?: string;
   customerName: string;
   customerEmail?: string;
   deliveryAddress: string;
@@ -494,7 +548,7 @@ export async function matchOrCreateCustomer(data: {
   state?: string;
   pincode: string;
 }): Promise<{ customerId: string; isNewCustomer: boolean }> {
-  const { cleanPhone, formattedPhone, customerName, customerEmail, deliveryAddress, city, state, pincode } = data;
+  const { cleanPhone, formattedPhone, whatsappPhone, customerName, customerEmail, deliveryAddress, city, state, pincode } = data;
 
   // Resurrect in CRM contacts so it's visible in live inbox
   resurrectContact(cleanPhone);
@@ -503,6 +557,7 @@ export async function matchOrCreateCustomer(data: {
   saveStoredCustomerMeta(cleanPhone, {
     name: customerName,
     email: customerEmail || "",
+    whatsapp: whatsappPhone || cleanPhone,
     address: deliveryAddress,
     city: city || "",
     state: state || "",
@@ -516,7 +571,9 @@ export async function matchOrCreateCustomer(data: {
   try {
     const db = await getDatabase();
     if (db) {
-      const existing = await db.collection("crm_customers").findOne({ phone: cleanPhone });
+      const existing = await db.collection("crm_customers").findOne({
+        $or: [{ phone: cleanPhone }, ...(whatsappPhone ? [{ whatsapp: whatsappPhone }] : [])],
+      });
       if (existing) {
         isNewCustomer = false;
         customerId = existing.id || existing._id?.toString() || customerId;
@@ -526,6 +583,7 @@ export async function matchOrCreateCustomer(data: {
             $set: {
               name: customerName,
               email: customerEmail || existing.email || "",
+              whatsapp: whatsappPhone || existing.whatsapp || cleanPhone,
               address: deliveryAddress,
               city: city || existing.city || "",
               state: state || existing.state || "",
@@ -540,6 +598,7 @@ export async function matchOrCreateCustomer(data: {
           id: customerId,
           phone: cleanPhone,
           formattedPhone,
+          whatsapp: whatsappPhone || cleanPhone,
           name: customerName,
           email: customerEmail || "",
           address: deliveryAddress,
@@ -567,9 +626,14 @@ export async function matchOrCreateCustomer(data: {
 export async function sendStorefrontWhatsAppConfirmation(params: {
   customerName: string;
   customerPhone: string;
+  whatsappNumber?: string;
   crmOrderId: string;
   externalOrderId: string;
   items: NormalizedStorefrontItem[];
+  subtotal: number;
+  discount: number;
+  deliveryCharge: number;
+  tax: number;
   totalAmount: number;
   paymentMethod: string;
   paymentStatus: string;
@@ -579,9 +643,12 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
   const {
     customerName,
     customerPhone,
+    whatsappNumber,
     crmOrderId,
     externalOrderId,
     items,
+    discount,
+    deliveryCharge,
     totalAmount,
     paymentMethod,
     paymentStatus,
@@ -621,17 +688,8 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
   }
 
   // 3. Format individual item details matching master prompt specifications
-  const itemsListText = items
-    .map((it, idx) => {
-      const unitPriceStr = `₹${it.price.toLocaleString("en-IN")}`;
-      const lineTotalStr = `₹${(it.price * it.quantity).toLocaleString("en-IN")}`;
-      const variantSuffix = it.weight && it.weight !== "Standard Pack" ? ` (${it.weight})` : "";
-      if (it.quantity > 1) {
-        return `${idx + 1}. ${it.name}${variantSuffix}\n   Quantity: ${it.quantity}\n   Price: ${unitPriceStr} each\n   Total: ${lineTotalStr}`;
-      }
-      return `${idx + 1}. ${it.name}${variantSuffix}\n   Quantity: ${it.quantity}\n   Price: ${unitPriceStr}`;
-    })
-    .join("\n\n");
+  const firstName = customerName.trim().split(" ")[0] || "ji";
+  const displayCustName = firstName.toLowerCase() === "ji" ? "ji" : `${firstName} ji`;
 
   const isPaid =
     paymentStatus.toLowerCase() === "paid" ||
@@ -639,13 +697,13 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     paymentStatus.toLowerCase() === "success";
 
   const isPreorderOrder = Boolean(isPreorder || orderType === "preorder");
-  const isWhatsAppOrder = paymentMethod.toLowerCase().includes("whatsapp");
-  const isCodOrder = !isPaid && (paymentMethod.toLowerCase().includes("cod") || paymentMethod.toLowerCase().includes("cash"));
+  const isWhatsAppOrder = (paymentMethod || "").toLowerCase().includes("whatsapp");
+  const isCodOrder = !isPaid && ((paymentMethod || "").toLowerCase().includes("cod") || (paymentMethod || "").toLowerCase().includes("cash"));
 
   // CRM Decision Engine: Dynamically select template and message structure
   let templateChosen = "standard_order_confirmation";
   let greetingHeader = "Thank you for ordering from Prajnaa Market.";
-  let statusBanner = "Your order has been successfully received!";
+  let statusBanner = "Your order has been received successfully.";
   let closingNote = "Our team will process your order and share further dispatch updates.";
 
   if (isPreorderOrder) {
@@ -668,26 +726,41 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
   }
 
   const displayPaymentStatus = isPaid
-    ? "✅ Paid Online"
+    ? "Paid"
     : isCodOrder
-    ? "⏳ Pending (Cash on Delivery)"
-    : "⏳ Pending";
+    ? "Pending (Cash on Delivery)"
+    : "Pending";
 
+  const lowerPm = (paymentMethod || "").toLowerCase();
   const displayPaymentMethod =
-    paymentMethod.toLowerCase().includes("online") ||
-    paymentMethod.toLowerCase().includes("prepaid") ||
-    paymentMethod.toLowerCase().includes("razorpay") ||
-    paymentMethod.toLowerCase().includes("cashfree") ||
-    paymentMethod.toLowerCase().includes("zoho")
+    lowerPm.includes("online") ||
+    lowerPm.includes("prepaid") ||
+    lowerPm.includes("razorpay") ||
+    lowerPm.includes("cashfree") ||
+    lowerPm.includes("zoho")
       ? "Online Payment"
-      : paymentMethod.toLowerCase().includes("upi")
+      : lowerPm.includes("upi")
       ? "UPI"
       : isWhatsAppOrder
       ? "WhatsApp Order"
-      : "Cash on Delivery";
+      : lowerPm.includes("cod") || lowerPm.includes("cash_on_delivery") || lowerPm.includes("cash")
+      ? "Cash on Delivery"
+      : paymentMethod;
 
-  const messageText = [
-    `Namaste ${customerName} ji! 🙏`,
+  const itemsListText = items
+    .map((it, idx) => {
+      const unitPriceStr = `₹${it.price.toLocaleString("en-IN")}`;
+      const lineTotalStr = `₹${(it.price * it.quantity).toLocaleString("en-IN")}`;
+      const variantSuffix = it.variantName && it.variantName !== "Standard Pack" ? ` - ${it.variantName}` : "";
+      if (it.quantity > 1) {
+        return `${idx + 1}. ${it.name}${variantSuffix}\n   Quantity: ${it.quantity}\n   Price: ${unitPriceStr} each\n   Total: ${lineTotalStr}`;
+      }
+      return `${idx + 1}. ${it.name}${variantSuffix}\n   Quantity: ${it.quantity}\n   Price: ${unitPriceStr}`;
+    })
+    .join("\n\n");
+
+  const messageLines = [
+    `Namaste ${displayCustName}! 🙏`,
     ``,
     greetingHeader,
     ``,
@@ -699,8 +772,17 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     `Your Order Details:`,
     ``,
     itemsListText,
-    ``,
-    `Total Order Amount: ₹${totalAmount.toLocaleString("en-IN")}`,
+  ];
+
+  if (deliveryCharge > 0) {
+    messageLines.push(`Delivery Charge: ₹${deliveryCharge.toLocaleString("en-IN")}`);
+  }
+  if (discount > 0) {
+    messageLines.push(`Discount: -₹${discount.toLocaleString("en-IN")}`);
+  }
+
+  messageLines.push(
+    `Total Amount: ₹${totalAmount.toLocaleString("en-IN")}`,
     ``,
     `Payment Method: ${displayPaymentMethod}`,
     `Payment Status: ${displayPaymentStatus}`,
@@ -708,12 +790,15 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     closingNote,
     ``,
     `Thank you for shopping with Prajnaa Market! ❤️`,
-    `Pure Himalayan Produce directly from our village farmers.`,
-  ].join("\n");
+    `Pure Himalayan Produce directly from our village farmers.`
+  );
+
+  const messageText = messageLines.join("\n");
+  const targetRecipientPhone = whatsappNumber || customerPhone;
 
   try {
     const sendResult = await sendWhatsAppTextMessage({
-      to: customerPhone,
+      to: targetRecipientPhone,
       text: messageText,
     });
 
@@ -724,7 +809,7 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
         direction: "outbound",
         sender: "business",
         from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
-        to: customerPhone,
+        to: targetRecipientPhone,
         customerName,
         text: messageText,
         timestamp: new Date().toISOString(),
@@ -776,6 +861,7 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
   const { customerId } = await matchOrCreateCustomer({
     cleanPhone: validatedData.customerPhone,
     formattedPhone: validatedData.formattedPhone,
+    whatsappPhone: validatedData.whatsappNumber,
     customerName: validatedData.customerName,
     customerEmail: validatedData.customerEmail,
     deliveryAddress: validatedData.deliveryAddress,
@@ -794,6 +880,7 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
     customerId,
     customerName: validatedData.customerName,
     customerPhone: validatedData.formattedPhone,
+    whatsappNumber: validatedData.formattedWaPhone || validatedData.formattedPhone,
     customerEmail: validatedData.customerEmail || "",
     deliveryAddress: fullAddress,
     city: validatedData.city || "",
@@ -820,7 +907,9 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
     status: "Processing",
     orderStatus: "Processing",
     paymentStatus: validatedData.paymentStatus || "pending",
-    paymentMethod: validatedData.paymentMethod || "COD",
+    paymentMethod: validatedData.paymentMethod || "Cash on Delivery",
+    isPreorder: Boolean(validatedData.isPreorder),
+    orderType: validatedData.orderType || (validatedData.isPreorder ? "preorder" : "standard"),
     paymentTransactionId: validatedData.paymentTransactionId || null,
     source: "Prajnaa Market Storefront",
     channel: "storefront",
@@ -875,20 +964,26 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
   }
 
   // 6. Generate Internal CRM Notification
+  const orderTypeDisplay = validatedData.isPreorder ? "Preorder" : validatedData.orderType ? (validatedData.orderType.charAt(0).toUpperCase() + validatedData.orderType.slice(1)) : "Standard";
+
   const notificationRecord = {
     id: `notif_${crmOrderId}_${Date.now()}`,
     orderId: crmOrderId,
     orderNumber: crmOrderId,
     externalOrderId: validatedData.externalOrderId,
-    title: "New Storefront Order Received",
+    title: validatedData.isPreorder ? "New Storefront Preorder Received" : "New Storefront Order Received",
     customerName: validatedData.customerName,
     customerPhone: validatedData.formattedPhone,
+    whatsappNumber: validatedData.formattedWaPhone,
     amount: validatedData.totalAmount,
     totalAmount: validatedData.totalAmount,
-    itemsSummary: validatedData.items.map((it: any) => `${it.quantity}x ${it.name}`).join(", "),
+    orderType: orderTypeDisplay,
+    isPreorder: Boolean(validatedData.isPreorder),
+    itemsSummary: validatedData.items.map((it: any) => `${it.quantity}x ${it.name}${it.variantName && it.variantName !== "Standard Pack" ? ` (${it.variantName})` : ""}`).join(", "),
     source: "Prajnaa Market Storefront",
     channel: "storefront",
     read: false,
+    link: `/orders?search=${encodeURIComponent(validatedData.externalOrderId || crmOrderId)}`,
     createdAt: new Date().toISOString(),
   };
 
@@ -913,9 +1008,14 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
     const waResult = await sendStorefrontWhatsAppConfirmation({
       customerName: validatedData.customerName,
       customerPhone: validatedData.customerPhone,
+      whatsappNumber: validatedData.whatsappNumber,
       crmOrderId,
       externalOrderId: validatedData.externalOrderId,
       items: validatedData.items,
+      subtotal: validatedData.subtotal,
+      discount: validatedData.discount,
+      deliveryCharge: validatedData.deliveryCharge,
+      tax: validatedData.tax,
       totalAmount: validatedData.totalAmount,
       paymentMethod: validatedData.paymentMethod,
       paymentStatus: validatedData.paymentStatus,
@@ -930,6 +1030,7 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
       status: waResult.status,
       messageId: waResult.messageId || null,
       templateChosen: waResult.templateChosen || "standard_order_confirmation",
+      recipient: validatedData.whatsappNumber || validatedData.customerPhone,
       sentAt: new Date().toISOString(),
     };
     saveStoredOrder(orderRecord);

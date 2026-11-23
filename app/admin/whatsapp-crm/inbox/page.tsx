@@ -30,6 +30,11 @@ import {
   Trash2,
   UserX,
   X,
+  Bot,
+  Sparkles,
+  ShoppingCart,
+  UserCheck,
+  Power,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -51,6 +56,19 @@ export default function WhatsAppCrmInboxPage() {
   const [copiedTracking, setCopiedTracking] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [selectedLightboxMedia, setSelectedLightboxMedia] = useState<{ url: string; type?: string; title?: string } | null>(null);
+  const [aiAssistantData, setAiAssistantData] = useState<{
+    aiEnabled: boolean;
+    handoffActive: boolean;
+    stage: string;
+    pendingCart: any[];
+    cartCount: number;
+    subtotal: number;
+    deliveryCharge: number;
+    totalAmount: number;
+    freeDeliveryUnlocked: boolean;
+    lastDiscussedProduct?: any;
+  } | null>(null);
+  const [isTogglingAi, setIsTogglingAi] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -144,6 +162,54 @@ export default function WhatsAppCrmInboxPage() {
   }, [selectedConvId]);
 
   const selectedConv = conversations.find((c) => c.id === selectedConvId) || conversations[0];
+
+  // Fetch AI Assistant Status for active customer conversation
+  useEffect(() => {
+    if (!selectedConv?.customerPhone) {
+      setAiAssistantData(null);
+      return;
+    }
+    const fetchStatus = async () => {
+      try {
+        const res = await fetch(`/api/crm/ai-assistant/status?phone=${encodeURIComponent(selectedConv.customerPhone)}`);
+        const data = await res.json();
+        if (data.success) {
+          setAiAssistantData(data.data);
+        }
+      } catch {}
+    };
+    void fetchStatus();
+  }, [selectedConv?.customerPhone]);
+
+  const handleToggleAi = async () => {
+    if (!selectedConv?.customerPhone || isTogglingAi) return;
+    setIsTogglingAi(true);
+    const newEnabled = !(aiAssistantData?.aiEnabled ?? true);
+    try {
+      const res = await fetch("/api/crm/ai-assistant/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phone: selectedConv.customerPhone,
+          enabled: newEnabled,
+          agentName: "Store Desk Agent",
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        toast.success(newEnabled ? "AI Shopping Assistant resumed!" : "AI paused. Agent takeover active.");
+        setAiAssistantData((prev) =>
+          prev ? { ...prev, aiEnabled: newEnabled, handoffActive: !newEnabled } : null
+        );
+      } else {
+        toast.error(data.error || "Failed to update AI assistant state");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to connect to AI toggle endpoint");
+    } finally {
+      setIsTogglingAi(false);
+    }
+  };
 
   // Filter conversations
   const filteredConversations = conversations.filter((c) => {
@@ -429,8 +495,37 @@ export default function WhatsAppCrmInboxPage() {
               </div>
 
               <div className="flex items-center gap-2">
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-secondary border border-border text-muted-foreground">
-                  Agent: {selectedConv.assignedAgent || "Unassigned"}
+                {aiAssistantData?.handoffActive ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-900 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-300 flex items-center gap-1 shadow-2xs">
+                    <UserCheck className="h-3 w-3 text-amber-600" /> Human Takeover
+                  </span>
+                ) : aiAssistantData?.aiEnabled ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-300 flex items-center gap-1 shadow-2xs">
+                    <Bot className="h-3 w-3 text-emerald-600 animate-pulse" /> AI Active
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 border border-neutral-300 flex items-center gap-1">
+                    <Power className="h-3 w-3 text-neutral-500" /> AI Paused
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleToggleAi}
+                  disabled={isTogglingAi}
+                  className={`px-2 py-1 rounded-md text-[10px] font-semibold transition cursor-pointer border flex items-center gap-1 ${
+                    aiAssistantData?.aiEnabled && !aiAssistantData?.handoffActive
+                      ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800"
+                      : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800"
+                  }`}
+                  title={aiAssistantData?.aiEnabled && !aiAssistantData?.handoffActive ? "Click to take over conversation" : "Click to let AI respond"}
+                >
+                  <Sparkles className="h-2.5 w-2.5" />
+                  {aiAssistantData?.aiEnabled && !aiAssistantData?.handoffActive ? "Takeover / Pause AI" : "Resume AI"}
+                </button>
+
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-secondary border border-border text-muted-foreground hidden sm:inline-block">
+                  Agent: {selectedConv.assignedAgent || "Desk"}
                 </span>
               </div>
             </div>
@@ -663,6 +758,47 @@ export default function WhatsAppCrmInboxPage() {
                   </button>
                 </div>
               </div>
+
+              {/* AI Shopping Assistant Cart Card */}
+              {aiAssistantData && aiAssistantData.pendingCart && aiAssistantData.pendingCart.length > 0 && (
+                <div className="rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-semibold text-xs text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
+                      <ShoppingCart className="h-3.5 w-3.5 text-emerald-600" /> Live Shopping Cart ({aiAssistantData.cartCount})
+                    </h4>
+                    <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 dark:bg-emerald-900/60 dark:text-emerald-300 px-2 py-0.5 rounded-full">
+                      {aiAssistantData.stage === "awaiting_confirmation" ? "Awaiting Confirm" : "Building Order"}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 text-[11px]">
+                    {aiAssistantData.pendingCart.map((item: any, idx: number) => (
+                      <div key={idx} className="flex items-center justify-between bg-card p-2 rounded-lg border border-border/80">
+                        <div className="min-w-0 pr-2">
+                          <p className="font-medium text-foreground truncate">{item.productName}</p>
+                          <p className="text-[10px] text-muted-foreground">{item.variantName} × {item.quantity}</p>
+                        </div>
+                        <span className="font-bold text-foreground shrink-0">₹{item.lineTotal.toLocaleString("en-IN")}</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="pt-2 border-t border-emerald-200/80 dark:border-emerald-800/80 text-[11px] space-y-1">
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Subtotal:</span>
+                      <span>₹{aiAssistantData.subtotal.toLocaleString("en-IN")}</span>
+                    </div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Delivery:</span>
+                      <span>{aiAssistantData.deliveryCharge === 0 ? "FREE" : `₹${aiAssistantData.deliveryCharge}`}</span>
+                    </div>
+                    <div className="flex justify-between font-bold text-emerald-900 dark:text-emerald-300 pt-1 border-t border-emerald-200/60">
+                      <span>Total:</span>
+                      <span>₹{aiAssistantData.totalAmount.toLocaleString("en-IN")}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Convert to Wholesale / Retail Lead */}
               <div className="rounded-2xl border border-border bg-card p-4 space-y-3">
