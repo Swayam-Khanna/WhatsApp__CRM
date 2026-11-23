@@ -16,6 +16,7 @@
  */
 
 import { safeCompare } from "./crypto.ts";
+import { eq } from "drizzle-orm";
 import { getDatabase } from "../../lib/mongodb.ts";
 import {
   db as pgDb,
@@ -748,14 +749,19 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
       : paymentMethod;
 
   const itemsListText = items
-    .map((it, idx) => {
-      const unitPriceStr = `₹${it.price.toLocaleString("en-IN")}`;
-      const lineTotalStr = `₹${(it.price * it.quantity).toLocaleString("en-IN")}`;
-      const variantSuffix = it.variantName && it.variantName !== "Standard Pack" ? ` - ${it.variantName}` : "";
-      if (it.quantity > 1) {
-        return `${idx + 1}. ${it.name}${variantSuffix}\n   Quantity: ${it.quantity}\n   Price: ${unitPriceStr} each\n   Total: ${lineTotalStr}`;
+    .map((it: any, idx) => {
+      const itemName = it.name || it.productName || it.product_name || it.title || "Product";
+      const qty = Math.max(1, Number(it.quantity ?? 1));
+      const priceNum = Number(it.price ?? it.unit_price ?? it.unitPrice ?? (it.unitPricePaise ? it.unitPricePaise / 100 : 0));
+      const unitPriceStr = `₹${Math.round(priceNum).toLocaleString("en-IN")}`;
+      const lineTotalNum = Number(it.total ?? it.line_total ?? it.lineTotal ?? (it.totalPaise ? it.totalPaise / 100 : priceNum * qty));
+      const lineTotalStr = `₹${Math.round(lineTotalNum).toLocaleString("en-IN")}`;
+      const variant = it.variantName || it.variant_name || it.weight || "";
+      const variantSuffix = variant && variant !== "Standard Pack" ? ` - ${variant}` : "";
+      if (qty > 1) {
+        return `${idx + 1}. ${itemName}${variantSuffix}\n   Quantity: ${qty}\n   Price: ${unitPriceStr} each\n   Total: ${lineTotalStr}`;
       }
-      return `${idx + 1}. ${it.name}${variantSuffix}\n   Quantity: ${it.quantity}\n   Price: ${unitPriceStr}`;
+      return `${idx + 1}. ${itemName}${variantSuffix}\n   Quantity: ${qty}\n   Price: ${unitPriceStr}`;
     })
     .join("\n\n");
 
@@ -800,6 +806,12 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     const sendResult = await sendWhatsAppTextMessage({
       to: targetRecipientPhone,
       text: messageText,
+      orderContext: {
+        customerName: displayCustName,
+        orderNumber: crmOrderId,
+        totalAmount: `₹${Math.round(totalAmount).toLocaleString("en-IN")}`,
+        paymentStatus: displayPaymentStatus,
+      },
     });
 
     if (sendResult.success) {
@@ -828,18 +840,21 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
       return {
         status: "sent",
         messageId: sendResult.messageId,
+        templateChosen,
       };
     }
 
     return {
       status: "failed",
       error: sendResult.error || "Failed to deliver WhatsApp message",
+      templateChosen,
     };
   } catch (err: any) {
     console.warn("[Storefront Order Service] WhatsApp confirmation dispatch note:", err?.message || err);
     return {
       status: "failed",
       error: err?.message || "WhatsApp sending exception",
+      templateChosen,
     };
   }
 }
@@ -1004,7 +1019,7 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
 
   // 7. Trigger WhatsApp Notification if customer gave consent
   let whatsappStatus: "sent" | "failed" | "skipped" = "skipped";
-  if (validatedData.whatsappNotificationConsent) {
+  if (validatedData.whatsappNotificationConsent !== false) {
     const waResult = await sendStorefrontWhatsAppConfirmation({
       customerName: validatedData.customerName,
       customerPhone: validatedData.customerPhone,
@@ -1031,9 +1046,38 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
       messageId: waResult.messageId || null,
       templateChosen: waResult.templateChosen || "standard_order_confirmation",
       recipient: validatedData.whatsappNumber || validatedData.customerPhone,
+      error: waResult.error || null,
       sentAt: new Date().toISOString(),
     };
     saveStoredOrder(orderRecord);
+
+    // Update in PostgreSQL
+    if (isPostgresAvailable()) {
+      try {
+        await pgDb
+          .update(crmOrders)
+          .set({
+            whatsappConfirmation: orderRecord.whatsappConfirmation,
+            updatedAt: new Date(),
+          })
+          .where(eq(crmOrders.orderNumber, crmOrderId));
+      } catch (pgUpErr) {
+        console.warn("[Storefront Order Service] PG update note:", pgUpErr);
+      }
+    }
+
+    // Update in MongoDB
+    try {
+      const db = await getDatabase();
+      if (db) {
+        await db.collection("crm_orders").updateOne(
+          { orderNumber: crmOrderId },
+          { $set: { whatsappConfirmation: orderRecord.whatsappConfirmation, updatedAt: new Date() } }
+        );
+      }
+    } catch (mongoUpErr) {
+      console.warn("[Storefront Order Service] Mongo update note:", mongoUpErr);
+    }
   } else {
     orderRecord.whatsappConfirmation = {
       sent: false,

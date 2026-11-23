@@ -255,7 +255,7 @@ export async function POST(req: Request) {
       fullDeliveryAddress = (newOrder.delivery_address || newOrder.deliveryAddress || "").toString().trim();
     }
 
-    // Handle monetary calculations
+    // Monetary calculations: support subtotal, shipping, discount in either Paise or Rupees
     let totalPaise = 0;
     if (newOrder.totalPaise !== undefined) {
       totalPaise = Number(newOrder.totalPaise);
@@ -278,21 +278,58 @@ export async function POST(req: Request) {
       );
     }
 
+    const shippingPaise = Math.round(
+      Number(
+        newOrder.shippingPaise ??
+        (newOrder.delivery_charge !== undefined ? newOrder.delivery_charge * 100 : undefined) ??
+        (newOrder.deliveryCharge !== undefined ? newOrder.deliveryCharge * 100 : undefined) ??
+        (newOrder.shippingFee !== undefined ? newOrder.shippingFee * 100 : undefined) ??
+        (newOrder.shipping_fee !== undefined ? newOrder.shipping_fee * 100 : 0)
+      )
+    );
+
+    const discountPaise = Math.round(
+      Number(
+        newOrder.discountPaise ??
+        (newOrder.discount_amount !== undefined ? newOrder.discount_amount * 100 : undefined) ??
+        (newOrder.discountAmount !== undefined ? newOrder.discountAmount * 100 : undefined) ??
+        (newOrder.discount !== undefined ? newOrder.discount * 100 : 0)
+      )
+    );
+
+    const subtotalPaise = Math.round(
+      Number(
+        newOrder.subtotalPaise ??
+        (newOrder.subtotal !== undefined ? newOrder.subtotal * 100 : undefined) ??
+        (totalPaise - shippingPaise + discountPaise)
+      )
+    );
+
     // Normalize items
     const normalizedItems = newOrder.items.map((it: any) => {
-      const price = Number(it.unit_price ?? it.unitPrice ?? it.price ?? 0);
+      const price = Number(it.unit_price ?? it.unitPrice ?? it.price ?? (it.unitPricePaise ? it.unitPricePaise / 100 : 0));
       const quantity = Math.max(1, Number(it.quantity ?? 1));
       const total = Number(it.line_total ?? it.lineTotal ?? it.total ?? (price * quantity));
+      const resolvedName = (it.product_name || it.productName || it.name || it.title || "Product").toString().trim();
+      const resolvedVariant = (it.variant_name || it.variantName || it.weight || it.variant || "").toString().trim();
       return {
-        productId: it.product_id || it.productId || `prod_${(it.name || "item").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-        name: it.product_name || it.productName || it.name || "Product",
+        productId: it.product_id || it.productId || `prod_${resolvedName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+        name: resolvedName,
+        productName: resolvedName,
+        product_name: resolvedName,
         sku: it.sku || `PM-${orderNum.slice(-4)}`,
         quantity,
         price,
+        unitPrice: price,
+        unit_price: price,
         unitPricePaise: Math.round(price * 100),
         total,
+        lineTotal: total,
+        line_total: total,
         totalPaise: Math.round(total * 100),
-        weight: it.variant_name || it.variantName || it.weight || "Standard Pack",
+        weight: resolvedVariant || "Standard Pack",
+        variantName: resolvedVariant || null,
+        variant_name: resolvedVariant || null,
       };
     });
 
@@ -324,6 +361,21 @@ export async function POST(req: Request) {
     const paymentStatus = (newOrder.payment_status || newOrder.paymentStatus || "pending").toString().toLowerCase();
     const paymentMethod = (newOrder.payment_method || newOrder.paymentMethod || "COD").toString().toUpperCase();
 
+    const targetPhone = (
+      newOrder.whatsapp_number ||
+      newOrder.whatsappNumber ||
+      newOrder.customer_phone ||
+      newOrder.customerPhone ||
+      customerPhone
+    ).toString().trim();
+
+    const isPreorder = Boolean(
+      newOrder.is_preorder ??
+      newOrder.isPreorder ??
+      (newOrder.order_type === "preorder" || newOrder.orderType === "preorder")
+    );
+    const orderType = (newOrder.order_type || newOrder.orderType || (isPreorder ? "preorder" : "standard")).toString();
+
     const persistedOrder = {
       ...(existingOrder || dbExistingOrder || {}),
       ...newOrder,
@@ -331,17 +383,26 @@ export async function POST(req: Request) {
       orderNumber: orderNum,
       customerName,
       customerPhone,
+      whatsappNumber: targetPhone,
       customerEmail,
       deliveryAddress: fullDeliveryAddress,
       shippingAddressSnapshot: fullDeliveryAddress,
       pincode: extractedPincode,
       items: normalizedItems,
       totalPaise: Math.round(totalPaise),
+      subtotalPaise,
+      shippingPaise,
+      discountPaise,
       amount: Math.round(totalPaise) / 100,
       totalAmount: Math.round(totalPaise) / 100,
+      subtotal: subtotalPaise / 100,
+      deliveryCharge: shippingPaise / 100,
+      discount: discountPaise / 100,
       status: newOrder.status || "Processing",
       paymentStatus,
       paymentMethod,
+      isPreorder,
+      orderType,
       source: newOrder.source || "storefront",
       updatedAt: new Date().toISOString(),
     };
@@ -356,6 +417,11 @@ export async function POST(req: Request) {
       duplicatePrevented: alreadyConfirmed,
     };
 
+    const customerConsent =
+      newOrder.customerOptOut !== true &&
+      newOrder.whatsapp_notification_consent !== false &&
+      newOrder.whatsappNotificationConsent !== false;
+
     if (alreadyConfirmed) {
       whatsappNotification = {
         sent: true,
@@ -365,7 +431,7 @@ export async function POST(req: Request) {
         sentAt: previousConfirmation?.sentAt,
       };
       persistedOrder.whatsappConfirmation = previousConfirmation;
-    } else if (newOrder.customerOptOut) {
+    } else if (!customerConsent) {
       whatsappNotification = {
         sent: false,
         skipped: true,
@@ -383,19 +449,29 @@ export async function POST(req: Request) {
           paymentMethod: persistedOrder.paymentMethod,
           shippingPaise: persistedOrder.shippingPaise,
           discountPaise: persistedOrder.discountPaise,
+          isPreorder: persistedOrder.isPreorder,
+          orderType: persistedOrder.orderType,
         });
 
         const sendResult = await sendWhatsAppTextMessage({
-          to: customerPhone,
+          to: targetPhone,
           text: confirmationMessage,
+          orderContext: {
+            customerName: persistedOrder.customerName || "Customer",
+            orderNumber: orderNum,
+            totalAmount: `₹${Math.round(persistedOrder.totalPaise / 100).toLocaleString("en-IN")}`,
+            paymentStatus: persistedOrder.paymentStatus || "Pending",
+          },
         });
 
         whatsappNotification = {
           sent: sendResult.success,
           duplicatePrevented: false,
-          messageId: sendResult.messageId,
+          messageId: sendResult.messageId || null,
           mode: sendResult.mode,
           whatsappUrl: sendResult.whatsappUrl || null,
+          recipient: sendResult.recipientPhone || targetPhone,
+          error: sendResult.error || null,
           sentAt: new Date().toISOString(),
         };
 
@@ -407,11 +483,11 @@ export async function POST(req: Request) {
           direction: "outbound",
           sender: "business",
           from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
-          to: sendResult.recipientPhone || customerPhone,
+          to: sendResult.recipientPhone || targetPhone,
           customerName: persistedOrder.customerName,
           text: confirmationMessage,
           timestamp: new Date().toISOString(),
-          status: "sent",
+          status: sendResult.success ? "sent" : "failed",
           orderNumber: orderNum,
           type: "order_confirmation",
           mode: sendResult.mode,

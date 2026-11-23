@@ -148,6 +148,12 @@ export async function sendWhatsAppTextMessage(params: {
     language?: { code: string };
     components?: any[];
   };
+  orderContext?: {
+    customerName?: string;
+    orderNumber?: string;
+    totalAmount?: string;
+    paymentStatus?: string;
+  };
 }): Promise<WhatsAppMessageResult> {
   const formattedTo = normalizeWhatsAppPhoneNumber(params.to);
 
@@ -196,8 +202,51 @@ export async function sendWhatsAppTextMessage(params: {
 
         // Auto-re-engagement: If 24-hour customer window is closed, dispatch approved utility/marketing template
         if (errorCode === 131047 || errorMsg.includes("24 hours") || errorMsg.includes("Re-engagement")) {
-          console.log(`[WhatsApp Service] 24h window closed for ${formattedTo}. Auto-dispatching approved re-engagement template (prajnaa_welcome).`);
+          console.log(`[WhatsApp Service] 24h window closed for ${formattedTo}. Auto-dispatching approved re-engagement template.`);
           try {
+            // First attempt order confirmation utility template if order context is present
+            if (params.orderContext) {
+              const orderTplRes = await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  messaging_product: "whatsapp",
+                  recipient_type: "individual",
+                  to: formattedTo,
+                  type: "template",
+                  template: {
+                    name: "prajnaa_order_received",
+                    language: { code: "en_US" },
+                    components: [
+                      {
+                        type: "body",
+                        parameters: [
+                          { type: "text", text: params.orderContext.customerName || "Valued Customer" },
+                          { type: "text", text: params.orderContext.orderNumber || "New Order" },
+                          { type: "text", text: params.orderContext.totalAmount || "Standard Rate" },
+                          { type: "text", text: params.orderContext.paymentStatus || "Received" },
+                        ],
+                      },
+                    ],
+                  },
+                }),
+              });
+              const orderTplData = await orderTplRes.json();
+              if (orderTplRes.ok && orderTplData.messages?.[0]?.id) {
+                return {
+                  success: true,
+                  messageId: orderTplData.messages[0].id,
+                  recipientPhone: formattedTo,
+                  mode: "cloud_api",
+                  whatsappUrl,
+                };
+              }
+            }
+
+            // Fallback to approved welcome template
             const tplRes = await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
               method: "POST",
               headers: {
@@ -416,7 +465,15 @@ export function buildOfficialOrderConfirmationMessage(order: {
   orderNumber: string;
   customerName: string;
   customerPhone: string;
-  items: Array<{ productName: string; variantName?: string | null; quantity: number; unitPricePaise: number }>;
+  items: Array<{
+    productName?: string;
+    name?: string;
+    product_name?: string;
+    variantName?: string | null;
+    quantity: number;
+    unitPricePaise?: number;
+    price?: number;
+  }>;
   subtotalPaise: number;
   shippingPaise: number;
   discountPaise: number;
@@ -432,7 +489,9 @@ export function buildOfficialOrderConfirmationMessage(order: {
 
   if (order.items && order.items.length > 0) {
     order.items.forEach((it) => {
-      lines.push(`${it.productName}${it.variantName ? ` (${it.variantName})` : ""} × ${it.quantity}`);
+      const itemName = it.productName || it.name || it.product_name || "Product";
+      const variant = it.variantName ? ` (${it.variantName})` : "";
+      lines.push(`${itemName}${variant} × ${it.quantity}`);
     });
   }
 
@@ -451,40 +510,96 @@ export function buildItemizedCrmOrderConfirmationMessage(order: {
   customerName: string;
   orderNumber: string;
   items: Array<{
-    productName: string;
+    productName?: string;
+    name?: string;
+    product_name?: string;
+    title?: string;
     quantity: number;
-    unitPricePaise: number;
+    unitPricePaise?: number;
+    price?: number;
+    unitPrice?: number;
+    unit_price?: number;
     totalPaise?: number;
+    total?: number;
+    lineTotal?: number;
+    line_total?: number;
     variantName?: string | null;
+    variant_name?: string | null;
+    weight?: string | null;
   }>;
   totalPaise: number;
   paymentStatus: string;
   paymentMethod?: string;
   shippingPaise?: number;
   discountPaise?: number;
+  isPreorder?: boolean;
+  orderType?: string;
 }): string {
-  const formatInr = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN")}`;
+  const formatInr = (paise: number) => `₹${Math.round(paise / 100).toLocaleString("en-IN")}`;
   const isPaid =
-    order.paymentStatus === "collected" ||
-    order.paymentStatus === "paid" ||
-    order.paymentStatus === "success";
-  const displayPaymentStatus = isPaid ? "Paid" : "Pending (Cash on Delivery)";
+    order.paymentStatus?.toLowerCase() === "collected" ||
+    order.paymentStatus?.toLowerCase() === "paid" ||
+    order.paymentStatus?.toLowerCase() === "success";
+
+  const isPreorderOrder = Boolean(order.isPreorder || order.orderType === "preorder");
   const rawMethod = (order.paymentMethod || "COD").toLowerCase();
+  const isWhatsAppOrder = rawMethod.includes("whatsapp");
+  const isCodOrder = !isPaid && (rawMethod.includes("cod") || rawMethod.includes("cash"));
+
+  let statusBanner = "Your order has been successfully received!";
+  let closingNote = "Our team will process your order and share further updates.";
+
+  if (isPreorderOrder) {
+    statusBanner = "🌱 Your Artisan Harvest Pre-Order has been Confirmed!";
+    closingNote = "🌱 Harvest Booking Note: Your items are reserved directly with our valley farmers. We will inform you as soon as harvesting and mountain packaging begin.";
+  } else if (isCodOrder) {
+    statusBanner = "📦 Your Cash on Delivery (COD) Order has been Received!";
+    closingNote = `💵 Payment at Delivery: Please keep ${formatInr(order.totalPaise)} ready in cash upon arrival. Our dispatch team will verify your shipping address shortly.`;
+  } else if (isPaid) {
+    statusBanner = "✅ Online Payment Confirmed — Order Processing!";
+    closingNote = `We have confirmed your payment of ${formatInr(order.totalPaise)}. Your pure Himalayan produce is being prepared with utmost care.`;
+  } else if (isWhatsAppOrder) {
+    statusBanner = "💬 Your WhatsApp Assisted Order has been Received!";
+    closingNote = "Our farm representative will assist you with invoice verification and payment details shortly.";
+  }
+
+  const displayPaymentStatus = isPaid
+    ? "Paid"
+    : isCodOrder
+    ? "Pending (Cash on Delivery)"
+    : "Pending";
+
   const displayPaymentMethod =
-    rawMethod.includes("online") || rawMethod.includes("prepaid") || rawMethod.includes("razorpay") || rawMethod.includes("cashfree")
+    rawMethod.includes("online") || rawMethod.includes("prepaid") || rawMethod.includes("razorpay") || rawMethod.includes("cashfree") || rawMethod.includes("zoho")
       ? "Online Payment"
       : rawMethod.includes("upi")
       ? "UPI"
+      : isWhatsAppOrder
+      ? "WhatsApp Order"
       : "Cash on Delivery";
 
   const itemsList = (order.items || []).map((it, idx) => {
-    const unitPrice = formatInr(it.unitPricePaise);
-    const lineTotal = it.totalPaise ? formatInr(it.totalPaise) : formatInr(it.unitPricePaise * it.quantity);
-    const variantSuffix = it.variantName && it.variantName !== "Standard Pack" ? ` (${it.variantName})` : "";
-    if (it.quantity > 1) {
-      return `${idx + 1}. ${it.productName}${variantSuffix}\n   Quantity: ${it.quantity}\n   Price: ${unitPrice} each\n   Total: ${lineTotal}`;
+    const itemName = it.productName || it.name || it.product_name || it.title || "Product";
+    const qty = Math.max(1, Number(it.quantity ?? 1));
+    const pricePaise = it.unitPricePaise !== undefined
+      ? Number(it.unitPricePaise)
+      : Math.round(Number(it.price ?? it.unitPrice ?? it.unit_price ?? 0) * 100);
+    const unitPrice = formatInr(pricePaise);
+
+    const totalPaise = it.totalPaise !== undefined
+      ? Number(it.totalPaise)
+      : (it.total !== undefined || it.lineTotal !== undefined || it.line_total !== undefined)
+      ? Math.round(Number(it.total ?? it.lineTotal ?? it.line_total) * 100)
+      : pricePaise * qty;
+    const lineTotal = formatInr(totalPaise);
+
+    const variant = it.variantName || it.variant_name || it.weight || "";
+    const variantSuffix = variant && variant !== "Standard Pack" ? ` - ${variant}` : "";
+
+    if (qty > 1) {
+      return `${idx + 1}. ${itemName}${variantSuffix}\n   Quantity: ${qty}\n   Price: ${unitPrice} each\n   Total: ${lineTotal}`;
     }
-    return `${idx + 1}. ${it.productName}${variantSuffix}\n   Quantity: ${it.quantity}\n   Price: ${unitPrice}`;
+    return `${idx + 1}. ${itemName}${variantSuffix}\n   Quantity: ${qty}\n   Price: ${unitPrice}`;
   }).join("\n\n");
 
   const lines = [
@@ -492,23 +607,33 @@ export function buildItemizedCrmOrderConfirmationMessage(order: {
     ``,
     `Thank you for ordering from Prajnaa Market.`,
     ``,
-    `Your order has been successfully received!`,
+    statusBanner,
     ``,
     `Order ID: ${order.orderNumber}`,
     ``,
     `Your Order Details:`,
     ``,
     itemsList,
-    ``,
-    `Total Order Amount: ${formatInr(order.totalPaise)}`,
+  ];
+
+  if (order.shippingPaise && order.shippingPaise > 0) {
+    lines.push(`Delivery Charge: ${formatInr(order.shippingPaise)}`);
+  }
+  if (order.discountPaise && order.discountPaise > 0) {
+    lines.push(`Discount: -${formatInr(order.discountPaise)}`);
+  }
+
+  lines.push(
+    `Total Amount: ${formatInr(order.totalPaise)}`,
     ``,
     `Payment Method: ${displayPaymentMethod}`,
     `Payment Status: ${displayPaymentStatus}`,
     ``,
-    `Thank you for shopping with Prajnaa Market! ❤️`,
+    closingNote,
     ``,
-    `Our team will process your order and share further updates.`,
-  ];
+    `Thank you for shopping with Prajnaa Market! ❤️`,
+    `Pure Himalayan Produce directly from our village farmers.`
+  );
 
   return lines.join("\n");
 }
