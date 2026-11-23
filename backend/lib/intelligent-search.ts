@@ -29,17 +29,23 @@ export interface ProductSearchRecord {
 export interface OrderSearchRecord {
   id: string;
   orderNumber: string;
-  customerName: string;
-  customerPhone: string;
+  customerName?: string;
+  customerPhone?: string;
   customerEmail?: string;
-  orderStatus: string;
-  paymentStatus: string;
-  amount: number;
+  orderStatus?: string;
+  paymentStatus?: string;
+  amount?: number;
+  itemsCount?: number;
+  subtotal?: number;
+  discount?: number;
+  shipping?: number;
+  paymentMethod?: string;
   date?: string;
   time?: string;
-  items?: Array<{ name: string; sku?: string; qty: number; price: number }>;
+  items?: Array<{ name: string; sku?: string; qty?: number; price?: number; total?: number; weight?: string }>;
   paymentReference?: string;
   shippingAddress?: string;
+  [key: string]: any;
 }
 
 export interface CustomerSearchRecord {
@@ -49,10 +55,14 @@ export interface CustomerSearchRecord {
   whatsappNumber?: string;
   email?: string;
   city?: string;
-  address?: string;
+  address?: any;
+  location?: string;
+  state?: string;
   lastMessageText?: string;
   ordersCount?: number;
   totalSpent?: number;
+  totalOrders?: number;
+  [key: string]: any;
 }
 
 export interface GlobalSearchResult {
@@ -164,6 +174,8 @@ export function calculateLevenshtein(a: string, b: string): number {
 
   return prev[lb];
 }
+
+export const levenshteinDistance = calculateLevenshtein;
 
 // ============================================================================
 // 3. INTELLIGENT MATCH SCORER
@@ -385,7 +397,7 @@ export function searchOrdersIntelligent<T extends OrderSearchRecord>(
     }
 
     // 2. Customer Name
-    const nameScore = scoreSearchMatch(o.customerName, cleanQ);
+    const nameScore = scoreSearchMatch(o.customerName || "", cleanQ);
     if (nameScore.score > bestScore) {
       bestScore = nameScore.score;
       bestType = nameScore.matchType;
@@ -424,7 +436,7 @@ export function searchOrdersIntelligent<T extends OrderSearchRecord>(
     }
 
     // 5. Status & Payment
-    const statusScore = scoreSearchMatch(o.orderStatus, cleanQ);
+    const statusScore = scoreSearchMatch(o.orderStatus || "", cleanQ);
     if (statusScore.score * 0.7 > bestScore) {
       bestScore = Math.round(statusScore.score * 0.7);
       bestType = statusScore.matchType;
@@ -504,9 +516,20 @@ export function searchCustomersIntelligent<T extends CustomerSearchRecord>(
       }
     }
 
-    // 4. Address / City
-    if (c.city || c.address) {
-      const cityScore = scoreSearchMatch(`${c.city || ""} ${c.address || ""}`, cleanQ);
+    // 4. Address / City / Location
+    const rawAddr = (c as any).address;
+    const addrStr = typeof rawAddr === "object" && rawAddr ? Object.values(rawAddr).join(" ") : String(rawAddr || "");
+    const locationCombined = [
+      (c as any).location,
+      c.city,
+      addrStr,
+      (c as any).state,
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    if (locationCombined) {
+      const cityScore = scoreSearchMatch(locationCombined, cleanQ);
       if (cityScore.score * 0.7 > bestScore) {
         bestScore = Math.round(cityScore.score * 0.7);
         bestType = cityScore.matchType;
@@ -543,14 +566,34 @@ export function searchCustomersIntelligent<T extends CustomerSearchRecord>(
 // ============================================================================
 
 export function computeAutocompleteGhostSuffix(
-  query: string,
-  candidates: string[]
+  paramA: string,
+  paramB: string | string[]
 ): string {
-  const q = (query || "").trim().toLowerCase();
+  let query = "";
+  let candidates: string[] = [];
+
+  if (Array.isArray(paramB)) {
+    query = paramA || "";
+    candidates = paramB;
+  } else if (typeof paramB === "string") {
+    const sA = (paramA || "").trim();
+    const sB = (paramB || "").trim();
+    // If one is clearly a multi-word or longer title and the other is a short prefix
+    if (sA.length <= sB.length) {
+      query = sA;
+      candidates = [sB];
+    } else {
+      query = sB;
+      candidates = [sA];
+    }
+  }
+
+  const q = query.trim().toLowerCase();
   if (!q || q.length < 2) return "";
 
   // 1. Find candidate starting with query
   for (const c of candidates) {
+    if (!c) continue;
     const cLower = c.trim().toLowerCase();
     if (cLower.startsWith(q)) {
       return c.slice(q.length);

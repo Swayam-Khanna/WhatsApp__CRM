@@ -35,6 +35,7 @@ import {
 } from "./crm-store.server.ts";
 import { getAuthoritativeCrmProducts, type AuthoritativeProduct } from "./product-registry.ts";
 import { sendWhatsAppTextMessage } from "./whatsapp.server.ts";
+import { calculateAccurateShipping } from "./shipping-calculator.server.ts";
 
 export interface StorefrontOrderItemInput {
   product_id?: string;
@@ -450,7 +451,30 @@ export async function validateStorefrontOrder(
   }
 
   const discount = Math.max(0, Number(body.discount ?? body.discount_amount ?? body.discountAmount ?? 0));
-  const deliveryCharge = Math.max(0, Number(body.delivery_charge ?? body.deliveryCharge ?? body.shipping_fee ?? body.shippingFee ?? 0));
+  const rawDeliveryCharge = body.delivery_charge ?? body.deliveryCharge ?? body.shipping_fee ?? body.shippingFee;
+  let deliveryCharge: number;
+  let shippingBreakdown: any = null;
+
+  if (rawDeliveryCharge !== undefined && rawDeliveryCharge !== null && !isNaN(Number(rawDeliveryCharge))) {
+    deliveryCharge = Math.max(0, Number(rawDeliveryCharge));
+  } else {
+    if (calculatedSubtotal >= 999) {
+      deliveryCharge = 0;
+    } else {
+      const calcResult = calculateAccurateShipping({
+        items: normalizedItems.map((it) => ({
+          name: it.name,
+          qty: it.quantity,
+          weight: it.weight,
+        })),
+        destinationPincode: extractedPincode,
+        service: "india_post",
+      });
+      deliveryCharge = calcResult.shippingCharge;
+      shippingBreakdown = calcResult;
+    }
+  }
+
   const tax = Math.max(0, Number(body.tax ?? body.tax_amount ?? body.taxAmount ?? 0));
 
   const expectedTotal = subtotal - discount + deliveryCharge + tax;
@@ -511,6 +535,7 @@ export async function validateStorefrontOrder(
       subtotal,
       discount,
       deliveryCharge,
+      shippingBreakdown,
       tax,
       totalAmount: providedTotal,
       currency,
@@ -964,6 +989,10 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
     subtotal: validatedData.subtotal,
     subtotalPaise: Math.round(validatedData.subtotal * 100),
     shippingPaise: Math.round(validatedData.deliveryCharge * 100),
+    shippingBreakdown: validatedData.shippingBreakdown || null,
+    shippingService: validatedData.shippingBreakdown?.service || "india_post",
+    shippingServiceName: validatedData.shippingBreakdown?.serviceName || "India Post Parcel Contractual",
+    rateChartVersion: validatedData.shippingBreakdown?.rateChartVersion || "2026.11-india-post-official",
     discountPaise: Math.round(validatedData.discount * 100),
     taxPaise: Math.round(validatedData.tax * 100),
     currency: validatedData.currency || "INR",

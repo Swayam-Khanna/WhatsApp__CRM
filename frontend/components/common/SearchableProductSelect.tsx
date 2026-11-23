@@ -2,6 +2,10 @@
 
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { Search, ChevronDown, Check, Package, X, Sparkles } from "lucide-react";
+import {
+  searchProductsIntelligent,
+  computeAutocompleteGhostSuffix,
+} from "../../../backend/lib/intelligent-search.ts";
 
 export interface ProductOption {
   id: string;
@@ -64,60 +68,17 @@ export const SearchableProductSelect: React.FC<SearchableProductSelectProps> = (
     [products, effectiveSelectedId]
   );
 
-  // Filter products by query, category, ID, and synonyms (prioritizing prefix matches like "alm" -> "Almonds")
+  // Filter and rank products using intelligent multi-tier matching (Exact, Prefix, Substring, Multilingual Aliases, Fuzzy)
   const filteredProducts = useMemo(() => {
     if (!searchQuery.trim()) return products;
-    const q = searchQuery.toLowerCase().trim();
-
-    const scored = products.map((p) => {
-      let score = 0;
-      const nameL = p.name.toLowerCase();
-      const idL = p.id.toLowerCase();
-      const catL = (p.category || "").toLowerCase();
-      const synonyms = PRODUCT_SYNONYMS[p.id] || [];
-
-      // Exact word start match (e.g. "alm" in "Mamra Almonds")
-      const words = nameL.split(/\s+/);
-      const startsWord = words.some((w) => w.startsWith(q));
-
-      if (nameL.startsWith(q)) {
-        score = 100;
-      } else if (startsWord) {
-        score = 80;
-      } else if (synonyms.some((s) => s.startsWith(q))) {
-        score = 70;
-      } else if (nameL.includes(q)) {
-        score = 50;
-      } else if (synonyms.some((s) => s.includes(q))) {
-        score = 40;
-      } else if (idL.includes(q) || catL.includes(q)) {
-        score = 30;
-      }
-
-      return { product: p, score };
-    });
-
-    return scored
-      .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .map((item) => item.product);
+    const matches = searchProductsIntelligent(products, searchQuery, 50);
+    return matches.map((m) => m.item);
   }, [products, searchQuery]);
 
   // Compute ghost autocomplete continuation (e.g. writing "alm" -> "onds" appears seamlessly)
   const ghostSuffix = useMemo(() => {
     if (!searchQuery.trim() || filteredProducts.length === 0) return "";
-    const q = searchQuery.toLowerCase().trim();
-    const topProd = filteredProducts[0];
-    const words = topProd.name.split(/\s+/);
-    const matchedWord = words.find((w) => w.toLowerCase().startsWith(q));
-
-    if (matchedWord) {
-      return matchedWord.slice(q.length);
-    }
-    if (topProd.name.toLowerCase().startsWith(q)) {
-      return topProd.name.slice(q.length);
-    }
-    return "";
+    return computeAutocompleteGhostSuffix(filteredProducts[0].name, searchQuery);
   }, [searchQuery, filteredProducts]);
 
   // Reset highlight on query change

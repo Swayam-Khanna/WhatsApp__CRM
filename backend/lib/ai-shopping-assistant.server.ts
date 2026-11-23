@@ -43,6 +43,11 @@ import {
   markMessageReplyFailed,
   isMessageAlreadyReplied,
 } from "./message-lock.server.ts";
+import {
+  calculateAccurateShipping,
+  type ShippingCalculationBreakdown,
+  type ShippingService,
+} from "./shipping-calculator.server.ts";
 import * as crypto from "crypto";
 
 // ============================================================================
@@ -1008,15 +1013,41 @@ export function removeCartItem(
   return false;
 }
 
-export function calculateCartSummary(cart: PendingCartItem[]): {
+export function calculateCartSummary(
+  cart: PendingCartItem[],
+  destinationPincode?: string,
+  service?: ShippingService
+): {
   subtotal: number;
   deliveryCharge: number;
   totalAmount: number;
   freeDeliveryUnlocked: boolean;
+  shippingBreakdown?: ShippingCalculationBreakdown;
 } {
   const subtotal = cart.reduce((sum, item) => sum + item.lineTotal, 0);
   const freeDeliveryUnlocked = subtotal >= PRAJNAA_STORE_FACTS.shipping.freeShippingThreshold;
-  const deliveryCharge = freeDeliveryUnlocked || subtotal === 0 ? 0 : PRAJNAA_STORE_FACTS.shipping.standardRate;
+
+  let deliveryCharge = 0;
+  let shippingBreakdown: ShippingCalculationBreakdown | undefined;
+
+  if (freeDeliveryUnlocked || subtotal === 0) {
+    deliveryCharge = 0;
+  } else if (destinationPincode && destinationPincode.replace(/\D/g, "").length === 6) {
+    const shippingItems = cart.map((it) => ({
+      name: it.productName,
+      qty: it.quantity,
+      weight: it.variantName,
+    }));
+    shippingBreakdown = calculateAccurateShipping({
+      items: shippingItems,
+      destinationPincode,
+      service: service || "india_post",
+    });
+    deliveryCharge = shippingBreakdown.shippingCharge;
+  } else {
+    deliveryCharge = PRAJNAA_STORE_FACTS.shipping.standardRate;
+  }
+
   const totalAmount = subtotal + deliveryCharge;
 
   return {
@@ -1024,6 +1055,7 @@ export function calculateCartSummary(cart: PendingCartItem[]): {
     deliveryCharge,
     totalAmount,
     freeDeliveryUnlocked,
+    shippingBreakdown,
   };
 }
 
@@ -1615,7 +1647,10 @@ function presentOrderConfirmationSummary(
   detectedLang: SupportedLanguage
 ): ProcessAiMessageResult {
   session.stage = "awaiting_confirmation";
-  const { subtotal, deliveryCharge, totalAmount } = calculateCartSummary(session.pendingCart);
+  const { subtotal, deliveryCharge, totalAmount, shippingBreakdown } = calculateCartSummary(
+    session.pendingCart,
+    session.deliveryAddress?.pincode
+  );
   session.awaitingConfirmationOrderTotal = totalAmount;
 
   const itemsList = session.pendingCart
@@ -1628,7 +1663,10 @@ function presentOrderConfirmationSummary(
     .join("\n");
 
   const addressText = session.deliveryAddress?.fullAddress || "WhatsApp chat delivery address";
-  const deliveryText = deliveryCharge === 0 ? "FREE (Orders ₹999+)" : `₹${deliveryCharge}`;
+  const deliveryText =
+    deliveryCharge === 0
+      ? "FREE (Orders ₹999+)"
+      : `₹${deliveryCharge}${shippingBreakdown?.serviceName ? ` (${shippingBreakdown.serviceName})` : ""}`;
 
   const summary = `Ji, aapka order confirm karne se pehle details check kar lijiye:\n\n${itemsList}\n\n• Subtotal: ₹${subtotal.toLocaleString(
     "en-IN"
@@ -1652,7 +1690,10 @@ async function finalizeConfirmedOrder(
   params: ProcessAiMessageParams,
   detectedLang: SupportedLanguage
 ): Promise<ProcessAiMessageResult> {
-  const { subtotal, deliveryCharge, totalAmount } = calculateCartSummary(session.pendingCart);
+  const { subtotal, deliveryCharge, totalAmount, shippingBreakdown } = calculateCartSummary(
+    session.pendingCart,
+    session.deliveryAddress?.pincode
+  );
   const formattedPhone = session.formattedPhone;
 
   // Idempotency: Prevent duplicate order creation for same incoming message
@@ -1695,6 +1736,11 @@ async function finalizeConfirmedOrder(
     deliveryCharge,
     amount: totalAmount,
     totalPaise: Math.round(totalAmount * 100),
+    shippingPaise: Math.round(deliveryCharge * 100),
+    shippingBreakdown: shippingBreakdown || null,
+    shippingService: shippingBreakdown?.service || "india_post",
+    shippingServiceName: shippingBreakdown?.serviceName || "India Post Parcel Contractual",
+    rateChartVersion: shippingBreakdown?.rateChartVersion || "2026.11-india-post-official",
     status: "Processing",
     orderStatus: "Processing",
     paymentStatus: "pending",

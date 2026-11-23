@@ -1,0 +1,15 @@
+export {
+  INDIA_POST_SLABS,
+  SPEED_POST_SLABS,
+  DEFAULT_CONFIG,
+  RATE_CHART_VERSION,
+  extractWeightInGrams,
+  getStateFromPincode,
+  classifyDestinationZone,
+  calculateAccurateShipping,
+  type ShippingService,
+  type ShippingZone,
+  type ShippingItemInput,
+  type ShippingCalculationRequest,
+  type ShippingCalculationBreakdown,
+} from "../../frontend/lib/shipping/seed-data.ts";

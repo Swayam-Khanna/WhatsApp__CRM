@@ -9,6 +9,17 @@ import AnalyticsView from "@/components/crm/AnalyticsView";
 import SettingsView from "@/components/crm/SettingsView";
 import { SearchableProductSelect } from "@/components/common/SearchableProductSelect";
 import {
+  searchProductsIntelligent,
+  searchOrdersIntelligent,
+  searchCustomersIntelligent,
+  computeAutocompleteGhostSuffix,
+} from "../backend/lib/intelligent-search.ts";
+import {
+  calculateAccurateShipping,
+  extractWeightInGrams,
+  type ShippingCalculationBreakdown,
+} from "../frontend/lib/shipping/seed-data.ts";
+import {
   Upload,
   LayoutDashboard,
   MessageSquare,
@@ -437,6 +448,9 @@ interface Order {
   subtotal: number;
   discount: number;
   shipping: number;
+  shippingService?: string;
+  shippingServiceName?: string;
+  rateChartVersion?: string;
   paymentMethod: string;
   trackingNumber?: string;
 }
@@ -1399,6 +1413,7 @@ export default function PrajnaaMasterCrmApp() {
   ]);
   const [newOrderPaymentMethodChoice, setNewOrderPaymentMethodChoice] = useState<string>("UPI");
   const [newOrderShipping, setNewOrderShipping] = useState<number>(0);
+  const [newOrderShippingService, setNewOrderShippingService] = useState<"india_post" | "speed_post">("india_post");
 
   // WhatsApp Inbox Interactive states
   const [showEditCustomerModal, setShowEditCustomerModal] = useState<boolean>(false);
@@ -1503,6 +1518,42 @@ export default function PrajnaaMasterCrmApp() {
     farmerName: "",
     description: "",
   });
+
+  const newOrderCalculatedWeightGm = useMemo(() => {
+    return newOrderItemsList.reduce((acc, it) => {
+      const prod = productsList.find((p) => p.id === it.productId) || productsList[0];
+      const weightGm = extractWeightInGrams(prod?.weight || "500g");
+      return acc + weightGm * (it.qty || 1);
+    }, 0);
+  }, [newOrderItemsList, productsList]);
+
+  const newOrderTariffCalculation = useMemo(() => {
+    const cleanPin = (newOrderPincode || "").replace(/\D/g, "").slice(0, 6);
+    if (cleanPin.length !== 6) return null;
+
+    const shippingItems = newOrderItemsList.map((it) => {
+      const prod = productsList.find((p) => p.id === it.productId) || productsList[0];
+      return {
+        name: prod?.name || "Himalayan Produce",
+        qty: it.qty || 1,
+        weight: prod?.weight || "500g",
+      };
+    });
+
+    const indiaPost = calculateAccurateShipping({
+      items: shippingItems,
+      destinationPincode: cleanPin,
+      service: "india_post",
+    });
+
+    const speedPost = calculateAccurateShipping({
+      items: shippingItems,
+      destinationPincode: cleanPin,
+      service: "speed_post",
+    });
+
+    return { indiaPost, speedPost };
+  }, [newOrderItemsList, newOrderPincode, productsList]);
 
   // State: CRM Orders synchronized with Web Checkout & Server
   const [crmOrders, setCrmOrders] = useState<any[]>([]);
@@ -4121,6 +4172,9 @@ export default function PrajnaaMasterCrmApp() {
       subtotal,
       discount: totalDiscount,
       shipping,
+      shippingService: newOrderShippingService,
+      shippingServiceName: newOrderShippingService === "speed_post" ? "Speed Post Parcel Retail" : "India Post Parcel Contractual",
+      rateChartVersion: "2026.11-india-post-official",
       paymentMethod: paymentMethodLabel,
       trackingNumber: "",
     };
@@ -4555,9 +4609,9 @@ export default function PrajnaaMasterCrmApp() {
     };
   }, [unifiedOrders]);
 
-  // Filtered Orders for the Table
+  // Filtered Orders for the Table using Intelligent Multi-tier Search
   const filteredUnifiedOrders = useMemo(() => {
-    return unifiedOrders.filter((order) => {
+    const list = unifiedOrders.filter((order) => {
       // 1. Status Filter
       if (ordersFilter !== "all") {
         const s = String(order.orderStatus || "").toLowerCase();
@@ -4572,18 +4626,15 @@ export default function PrajnaaMasterCrmApp() {
           if (s !== ordersFilter.toLowerCase()) return false;
         }
       }
-
-      // 2. Search Query Filter
-      if (ordersSearch.trim()) {
-        const q = ordersSearch.toLowerCase().trim();
-        const numMatch = order.orderNumber.toLowerCase().includes(q);
-        const nameMatch = (order.customerName || "").toLowerCase().includes(q);
-        const phoneMatch = (order.customerPhone || "").replace(/\D/g, "").includes(q.replace(/\D/g, ""));
-        if (!numMatch && !nameMatch && !phoneMatch) return false;
-      }
-
       return true;
     });
+
+    if (ordersSearch.trim()) {
+      const matches = searchOrdersIntelligent(list, ordersSearch.trim(), 200);
+      return matches.map((m) => m.item);
+    }
+
+    return list;
   }, [unifiedOrders, ordersFilter, ordersSearch]);
 
   // Operational Cards Derived Metrics & Handlers
@@ -4683,61 +4734,16 @@ export default function PrajnaaMasterCrmApp() {
     toast.success("Dispatched reorder for fresh harvest batch (+25 units each)! Inventory updated to In Stock.");
   };
 
-  // Global Universal Search: Results computation across Orders, Customers, and Products
+  // Global Universal Search: Results computation across Orders, Customers, and Products using Intelligent Multi-tier Engine
   const globalSearchResults = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
+    const q = globalSearch.trim();
     if (!q) {
       return { orders: [], customers: [], products: [], totalCount: 0 };
     }
 
-    const cleanNumQuery = q.replace(/\D/g, "");
-
-    // 1. Search Orders
-    const matchedOrders = unifiedOrders.filter((o) => {
-      const ordNum = (o.orderNumber || "").toLowerCase();
-      const cName = (o.customerName || "").toLowerCase();
-      const cPhone = (o.customerPhone || "").replace(/\D/g, "");
-      const cEmail = (o.customerEmail || "").toLowerCase();
-      const status = (o.orderStatus || "").toLowerCase();
-      const payStatus = (o.paymentStatus || "").toLowerCase();
-      const itemNames = (o.items || []).map((it) => (it.name || "").toLowerCase()).join(" ");
-
-      return (
-        ordNum.includes(q) ||
-        cName.includes(q) ||
-        (cleanNumQuery.length >= 3 && cPhone.includes(cleanNumQuery)) ||
-        cEmail.includes(q) ||
-        status.includes(q) ||
-        payStatus.includes(q) ||
-        itemNames.includes(q)
-      );
-    }).slice(0, 4);
-
-    // 2. Search Customers
-    const matchedCustomers = customers.filter((c) => {
-      const cName = (c.name || "").toLowerCase();
-      const cPhone = (c.phone || "").replace(/\D/g, "");
-      const cEmail = (c.email || "").toLowerCase();
-      const cCity = (c.address?.city || "").toLowerCase();
-      const lastMsg = (c.lastMessageText || "").toLowerCase();
-
-      return (
-        cName.includes(q) ||
-        (cleanNumQuery.length >= 3 && cPhone.includes(cleanNumQuery)) ||
-        cEmail.includes(q) ||
-        cCity.includes(q) ||
-        lastMsg.includes(q)
-      );
-    }).slice(0, 4);
-
-    // 3. Search Products
-    const matchedProducts = productsList.filter((p) => {
-      const pName = (p.name || "").toLowerCase();
-      const pCat = (p.category || "").toLowerCase();
-      const pOrigin = (p.origin || "").toLowerCase();
-
-      return pName.includes(q) || pCat.includes(q) || pOrigin.includes(q);
-    }).slice(0, 4);
+    const matchedProducts = searchProductsIntelligent(productsList, q, 6).map((m) => m.item);
+    const matchedOrders = searchOrdersIntelligent(unifiedOrders, q, 6).map((m) => m.item);
+    const matchedCustomers = searchCustomersIntelligent(customers, q, 6).map((m) => m.item);
 
     return {
       orders: matchedOrders,
@@ -4747,72 +4753,28 @@ export default function PrajnaaMasterCrmApp() {
     };
   }, [globalSearch, unifiedOrders, customers, productsList]);
 
-  // Computed ghost autocomplete suggestion for global header search (e.g. "alm" -> "onds")
+  // Computed ghost autocomplete suggestion for global header search (e.g. "alm" -> "onds", "ho" -> "ney")
   const globalGhostSuffix = useMemo(() => {
     if (!globalSearch.trim()) return "";
-    const q = globalSearch.trim().toLowerCase();
-    const candidateList = [
-      ...productsList.map((p: any) => p.name),
-      ...customers.map((c) => c.name),
-      "Almonds",
-      "Mamra Almonds",
-      "California Almonds",
-      "Raw Himalayan Flora Honey",
-      "Himalayan Mountain Walnuts",
-      "Dried Apricots",
-      "Stone-Ground Turmeric",
-      "Pink Himalayan Salt",
-      "A2 Badri Cow Bilona Ghee",
-      "Pure Shilajit Resin",
-      "Kashmiri Pure Saffron",
-      "Rajat Katnoria",
-      "Orders",
-      "Customers",
-      "Leads",
-    ];
-
-    for (const item of candidateList) {
-      if (!item) continue;
-      const itemL = item.toLowerCase();
-      if (itemL.startsWith(q) && itemL.length > q.length) {
-        return item.slice(q.length);
-      }
-      const words = item.split(/\s+/);
-      for (const w of words) {
-        if (w.toLowerCase().startsWith(q) && w.length > q.length) {
-          return w.slice(q.length);
-        }
-      }
+    const topProd = globalSearchResults.products[0];
+    if (topProd?.name) {
+      const ghost = computeAutocompleteGhostSuffix(topProd.name, globalSearch);
+      if (ghost) return ghost;
+    }
+    const topCust = globalSearchResults.customers[0];
+    if (topCust?.name) {
+      const ghost = computeAutocompleteGhostSuffix(topCust.name, globalSearch);
+      if (ghost) return ghost;
     }
     return "";
-  }, [globalSearch, customers]);
+  }, [globalSearch, globalSearchResults]);
 
   // Computed ghost autocomplete suggestion for Inbox Conversations search
   const inboxGhostSuffix = useMemo(() => {
     if (!inboxSearch.trim()) return "";
-    const q = inboxSearch.trim().toLowerCase();
-    const candidateList = [
-      ...customers.map((c) => c.name),
-      "Rajat Katnoria",
-      "Flora Honey",
-      "Mamra Almonds",
-      "Almonds",
-      "Mountain Walnuts",
-      "Stone-Ground Turmeric",
-      "Badri Ghee",
-    ];
-    for (const item of candidateList) {
-      if (!item) continue;
-      const itemL = item.toLowerCase();
-      if (itemL.startsWith(q) && itemL.length > q.length) {
-        return item.slice(q.length);
-      }
-      const words = item.split(/\s+/);
-      for (const w of words) {
-        if (w.toLowerCase().startsWith(q) && w.length > q.length) {
-          return w.slice(q.length);
-        }
-      }
+    const matched = searchCustomersIntelligent(customers, inboxSearch, 1);
+    if (matched[0]?.item?.name) {
+      return computeAutocompleteGhostSuffix(matched[0].item.name, inboxSearch);
     }
     return "";
   }, [inboxSearch, customers]);
@@ -4820,21 +4782,32 @@ export default function PrajnaaMasterCrmApp() {
   // Computed ghost autocomplete suggestion for Products Catalog search
   const productGhostSuffix = useMemo(() => {
     if (!productSearch.trim()) return "";
-    const q = productSearch.trim().toLowerCase();
-    for (const p of productsList) {
-      const nameL = p.name.toLowerCase();
-      if (nameL.startsWith(q) && nameL.length > q.length) {
-        return p.name.slice(q.length);
-      }
-      const words = p.name.split(/\s+/);
-      for (const w of words) {
-        if (w.toLowerCase().startsWith(q) && w.length > q.length) {
-          return w.slice(q.length);
-        }
-      }
+    const matched = searchProductsIntelligent(productsList, productSearch, 1);
+    if (matched[0]?.item?.name) {
+      return computeAutocompleteGhostSuffix(matched[0].item.name, productSearch);
     }
     return "";
-  }, [productSearch]);
+  }, [productSearch, productsList]);
+
+  // Filtered & Ranked Products for the Catalog View using Intelligent Search
+  const searchedProductsList = useMemo(() => {
+    const baseList = productsList.filter((p) => {
+      if (productStockFilter === "website") {
+        if (p.isCrmOnly) return false;
+      } else if (productStockFilter === "crm_only") {
+        if (!p.isCrmOnly) return false;
+      } else if (productStockFilter !== "all" && p.stock !== productStockFilter) {
+        return false;
+      }
+      return true;
+    });
+
+    if (productSearch.trim()) {
+      const matches = searchProductsIntelligent(baseList, productSearch.trim(), 200);
+      return matches.map((m) => m.item);
+    }
+    return baseList;
+  }, [productsList, productStockFilter, productSearch]);
 
   // Dynamic Notifications: Unread Customer WhatsApp Messages & Order Alerts
   const unreadCustomerMessages = useMemo(() => {
@@ -6378,7 +6351,7 @@ export default function PrajnaaMasterCrmApp() {
                   }
                   if (e.key === "Enter" && globalSearch.trim()) {
                     if (globalSearchResults.orders.length > 0) {
-                      setSelectedOrderForView(globalSearchResults.orders[0]);
+                      setSelectedOrderForView(globalSearchResults.orders[0] as Order);
                       setActiveNav("order_details");
                       setIsSearchDropdownOpen(false);
                       setGlobalSearch("");
@@ -6470,7 +6443,7 @@ export default function PrajnaaMasterCrmApp() {
                             <button
                               key={ord.id || ord.orderNumber}
                               onClick={() => {
-                                setSelectedOrderForView(ord);
+                                setSelectedOrderForView(ord as Order);
                                 setActiveNav("order_details");
                                 setIsSearchDropdownOpen(false);
                                 setGlobalSearch("");
@@ -6542,11 +6515,14 @@ export default function PrajnaaMasterCrmApp() {
                               <div className="min-w-0 pr-2">
                                 <div className="flex items-center gap-2">
                                   <span className="text-xs font-bold text-neutral-900 truncate">{c.name}</span>
-                                  {c.address?.city && (
-                                    <span className="text-[10px] text-neutral-400 bg-neutral-100 px-1.5 py-0.5 rounded">
-                                      {c.address.city}
-                                    </span>
-                                  )}
+                                  {(() => {
+                                    const custCity = typeof (c as any).address === "object" ? (c as any).address?.city : ((c as any).city || "");
+                                    return custCity ? (
+                                      <span className="text-[10px] text-neutral-400 bg-neutral-100 px-1.5 py-0.5 rounded">
+                                        {custCity}
+                                      </span>
+                                    ) : null;
+                                  })()}
                                 </div>
                                 <div className="text-[10px] text-neutral-400 flex items-center gap-2 mt-0.5 truncate">
                                   <span className="font-mono">{c.phone}</span>
@@ -10714,28 +10690,7 @@ export default function PrajnaaMasterCrmApp() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 dark:divide-slate-800">
-                  {productsList
-                    .filter((p) => {
-                      if (productStockFilter === "website") {
-                        if (p.isCrmOnly) return false;
-                      } else if (productStockFilter === "crm_only") {
-                        if (!p.isCrmOnly) return false;
-                      } else if (productStockFilter !== "all" && p.stock !== productStockFilter) {
-                        return false;
-                      }
-
-                      if (productSearch) {
-                        const q = productSearch.toLowerCase();
-                        return (
-                          p.name.toLowerCase().includes(q) ||
-                          p.category.toLowerCase().includes(q) ||
-                          p.origin.toLowerCase().includes(q) ||
-                          (p.sku && p.sku.toLowerCase().includes(q))
-                        );
-                      }
-                      return true;
-                    })
-                    .map((prod) => (
+                  {searchedProductsList.map((prod) => (
                       <tr key={prod.id} className="hover:bg-neutral-50/70 dark:hover:bg-slate-800/40 transition">
                         <td className="p-3.5">
                           <div className="flex items-center gap-3">
@@ -12473,6 +12428,74 @@ export default function PrajnaaMasterCrmApp() {
 
               {/* Order Notes & Manual Delivery Charges */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="sm:col-span-2 space-y-1.5 p-3 rounded-xl border border-neutral-200 bg-neutral-50/80">
+                  <div className="flex flex-wrap items-center justify-between text-xs text-neutral-700">
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <Truck className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>Accurate India Post Shipping Calculator</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-neutral-600 bg-white px-2 py-0.5 rounded-md border border-neutral-200">
+                      Total Weight: {(newOrderCalculatedWeightGm / 1000).toFixed(2)} kg ({newOrderCalculatedWeightGm}g)
+                    </span>
+                  </div>
+
+                  {newOrderCalculatedWeightGm > 35000 ? (
+                    <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] flex items-center gap-2">
+                      <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
+                      <span>Shipment exceeds the 35 kg India Post tariff limit. Manual quote required.</span>
+                    </div>
+                  ) : newOrderTariffCalculation ? (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] text-neutral-500">
+                        Destination: <strong className="text-neutral-800">{newOrderTariffCalculation.indiaPost.destinationPincode}</strong> ({newOrderTariffCalculation.indiaPost.zoneLabel}) &bull; Slab: <strong className="text-neutral-800">{newOrderTariffCalculation.indiaPost.billableSlabGm}g</strong>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewOrderShipping(newOrderTariffCalculation.indiaPost.shippingCharge);
+                            setNewOrderShippingService("india_post");
+                          }}
+                          className={`p-2 rounded-lg border text-left flex items-center justify-between transition cursor-pointer ${
+                            newOrderShippingService === "india_post" && newOrderShipping === newOrderTariffCalculation.indiaPost.shippingCharge
+                              ? "border-emerald-500 bg-emerald-50/80 ring-1 ring-emerald-500"
+                              : "border-neutral-200 bg-white hover:border-neutral-300"
+                          }`}
+                        >
+                          <div>
+                            <div className="text-xs font-semibold text-neutral-900">India Post Contractual</div>
+                            <div className="text-[10px] text-neutral-500">Standard Parcel Delivery</div>
+                          </div>
+                          <span className="font-mono font-bold text-sm text-emerald-700">₹{newOrderTariffCalculation.indiaPost.shippingCharge}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewOrderShipping(newOrderTariffCalculation.speedPost.shippingCharge);
+                            setNewOrderShippingService("speed_post");
+                          }}
+                          className={`p-2 rounded-lg border text-left flex items-center justify-between transition cursor-pointer ${
+                            newOrderShippingService === "speed_post" && newOrderShipping === newOrderTariffCalculation.speedPost.shippingCharge
+                              ? "border-emerald-500 bg-emerald-50/80 ring-1 ring-emerald-500"
+                              : "border-neutral-200 bg-white hover:border-neutral-300"
+                          }`}
+                        >
+                          <div>
+                            <div className="text-xs font-semibold text-neutral-900">Speed Post Retail</div>
+                            <div className="text-[10px] text-neutral-500">Express Priority Dispatch</div>
+                          </div>
+                          <span className="font-mono font-bold text-sm text-sky-700">₹{newOrderTariffCalculation.speedPost.shippingCharge}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-neutral-500 italic">
+                      Enter a valid 6-digit delivery PIN code above to view calculated India Post & Speed Post rates.
+                    </div>
+                  )}
+                </div>
+
                 <div className="space-y-1">
                   <label className="font-semibold text-neutral-700">Customer / Internal Notes (Optional)</label>
                   <input
@@ -12486,8 +12509,8 @@ export default function PrajnaaMasterCrmApp() {
 
                 <div className="space-y-1">
                   <label className="font-semibold text-neutral-700 flex items-center justify-between">
-                    <span>Delivery / Shipping Charges (₹)</span>
-                    <span className="text-[10px] text-amber-600 font-medium">Manual charge (no free delivery)</span>
+                    <span>Applied Shipping / Delivery (₹)</span>
+                    <span className="text-[10px] text-amber-600 font-medium">Auto-calculated or manual override</span>
                   </label>
                   <input
                     type="number"
@@ -14097,7 +14120,7 @@ export default function PrajnaaMasterCrmApp() {
                             )}
                             {shippingVal > 0 ? (
                               <div className="flex justify-between text-neutral-700">
-                                <span>Shipping</span>
+                                <span>Shipping ({selectedOrderForView?.shippingServiceName || "India Post"})</span>
                                 <span className="font-mono font-medium">{shippingVal.toFixed(2)}</span>
                               </div>
                             ) : (
