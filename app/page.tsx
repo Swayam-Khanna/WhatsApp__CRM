@@ -848,7 +848,7 @@ const getRealProductImage = (prod: { id?: string; slug?: string; name?: string; 
     if (rawImg.startsWith("/api/storage") || rawImg.startsWith("/storage")) {
       return `https://market.prajnaa.in${rawImg}`;
     }
-    if (rawImg.startsWith("/") || rawImg.startsWith("http")) {
+    if (rawImg.startsWith("/") || rawImg.startsWith("http") || rawImg.startsWith("data:")) {
       return rawImg;
     }
   }
@@ -1617,37 +1617,50 @@ export default function PrajnaaMasterCrmApp() {
         mappedCentral = rawProducts.map((p: any) => {
           const id = p.id || p.slug;
           const sku = p.sku || `PM-${(p.slug || p.id || "PRD").substring(0, 3).toUpperCase()}-${(p.unit || p.weight || "500").toString().replace(/\D/g, "") || "500"}`;
+          const isPreOrder = Boolean(p.is_preorder || p.isPreorder || p.preOrder?.enabled || p.stock === "Pre-Order" || p.stockStatus === "pre_order");
           const override = savedOverrides[id] || (p.slug ? savedOverrides[p.slug] : undefined) || (sku ? savedOverrides[sku] : undefined);
-          const isPreOrder = Boolean(p.is_preorder || p.isPreorder || p.preOrder?.enabled || p.stock === "Pre-Order");
+
           let defaultStock: StockStatus = "In Stock";
-          if (p.stock === "Out of Stock" || p.stock === "Low Stock" || p.stock === "Pre-Order" || p.stock === "In Stock") {
-            defaultStock = p.stock as StockStatus;
-          } else if (isPreOrder) {
+          if (isPreOrder || p.stock === "Pre-Order") {
             defaultStock = "Pre-Order";
+          } else if (p.stock === "Out of Stock" || p.stock === "Low Stock" || p.stock === "In Stock") {
+            defaultStock = p.stock as StockStatus;
           } else if (p.stock > 0 || (p.inventory?.quantity ?? 0) > 0) {
             defaultStock = "In Stock";
           } else {
             defaultStock = "Out of Stock";
           }
 
-          const defaultUnits = typeof p.unitsLeft === "number" ? p.unitsLeft : (typeof p.stock === "number" ? p.stock : (p.inventory?.quantity ?? 50));
-          const realImg = p.image || getRealProductImage(p);
-          const farmerName = p.farmer_profiles?.farmName || p.farmer_profiles?.fullName || (typeof p.farmer === "object" ? p.farmer?.farmName : undefined);
-          const origin = p.origin || (p.farmer_profiles?.village ? `${p.farmer_profiles.village}, ${p.farmer_profiles.state}` : (p.preOrder?.reservationNote ? "Ladakh High Altitude" : "Himalayan Farms"));
+          const defaultUnits = typeof p.unitsLeft === "number" ? p.unitsLeft : (isPreOrder ? 0 : (typeof p.stock === "number" ? p.stock : (p.inventory?.quantity ?? 50)));
+          const realImg = getRealProductImage(p);
+          const farmerName =
+            p.farmerName ||
+            p.farmer_name ||
+            p.farmer_profiles?.farmName ||
+            p.farmer_profiles?.fullName ||
+            p.farmer?.full_name ||
+            p.farmer?.farm_name ||
+            (typeof p.farmer === "object" ? p.farmer?.farmName : undefined);
+          const origin =
+            p.origin ||
+            p.farmerLocation ||
+            p.farmer_location ||
+            (p.farmer_profiles?.village ? `${p.farmer_profiles.village}, ${p.farmer_profiles.state}` : (farmerName ? farmerName : "Himalayan Farms"));
+          const isCrmOnly = Boolean(p.isCrmOnly || p.channel === "crm_only" || p.target_channel === "crm");
 
           return {
             id,
             name: p.name,
             price: override?.price !== undefined ? override.price : Number(p.price) || 0,
-            stock: override?.stock || defaultStock,
+            stock: isPreOrder ? "Pre-Order" : (override?.stock || defaultStock),
             image: realImg,
             category: p.category ? p.category.charAt(0).toUpperCase() + p.category.slice(1) : "Produce",
-            unitsLeft: override?.unitsLeft !== undefined ? override.unitsLeft : defaultUnits,
+            unitsLeft: isPreOrder ? 0 : (override?.unitsLeft !== undefined ? override.unitsLeft : defaultUnits),
             origin,
             sku,
             weight: p.unit || p.weight || "500g",
-            isCrmOnly: Boolean(p.isCrmOnly),
-            channel: (p.channel || (p.isCrmOnly ? "crm_only" : "central")) as "central" | "crm_only",
+            isCrmOnly,
+            channel: isCrmOnly ? "crm_only" : ("central" as const),
             farmerName,
             description: p.description || "",
           };

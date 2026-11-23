@@ -33,6 +33,7 @@ export interface AuthoritativeProduct {
   featured?: boolean;
   status?: string;
   updatedAt?: string;
+  farmerName?: string;
 }
 
 // Global in-memory registry caches for instant server-turn feedback
@@ -938,40 +939,81 @@ export async function saveProductToRegistry(prodData: Partial<AuthoritativeProdu
   const id = prodData.id || `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const slug = prodData.slug || createProductSlug(name);
   const basePrice = Math.round(Number(prodData.price) || 0);
-  const weight = prodData.weight || "500g";
-  const numUnits = typeof prodData.unitsLeft === "number" ? prodData.unitsLeft : prodData.stock === "Out of Stock" ? 0 : 50;
-  const stock: AuthoritativeProduct["stock"] = prodData.stock || (numUnits <= 0 ? "Out of Stock" : "In Stock");
+  const weight = prodData.weight || (prodData as any).unit || "500g";
+  const isPreorder = Boolean(
+    (prodData as any).isPreorder ||
+    (prodData as any).is_preorder ||
+    prodData.stock === "Pre-Order" ||
+    prodData.stockStatus === "pre_order"
+  );
+  const numUnits = typeof prodData.unitsLeft === "number"
+    ? prodData.unitsLeft
+    : isPreorder
+    ? 0
+    : prodData.stock === "Out of Stock"
+    ? 0
+    : 50;
+  const stock: AuthoritativeProduct["stock"] = isPreorder
+    ? "Pre-Order"
+    : prodData.stock || (numUnits <= 0 ? "Out of Stock" : "In Stock");
 
   let stockStatus: AuthoritativeProduct["stockStatus"] = "in_stock";
-  if (stock === "Out of Stock" || numUnits <= 0) stockStatus = "out_of_stock";
-  else if (stock === "Pre-Order") stockStatus = "pre_order";
+  if (isPreorder || stock === "Pre-Order") stockStatus = "pre_order";
+  else if (stock === "Out of Stock" || numUnits <= 0) stockStatus = "out_of_stock";
   else if (stock === "Low Stock" || numUnits < 5) stockStatus = "few_left";
 
   const variants = prodData.variants && Array.isArray(prodData.variants) && prodData.variants.length > 0
     ? prodData.variants
     : deriveProductVariants(name, basePrice, weight);
 
+  const rawImg =
+    prodData.image ||
+    (Array.isArray((prodData as any).images) && (prodData as any).images[0]) ||
+    "/assets/cat-honey.jpg";
+
+  const farmerName =
+    prodData.farmerName ||
+    (prodData as any).farmer_name ||
+    (typeof (prodData as any).farmer === "object"
+      ? (prodData as any).farmer?.full_name || (prodData as any).farmer?.farm_name
+      : undefined) ||
+    (prodData as any).farmer_profiles?.fullName ||
+    (prodData as any).farmer_profiles?.farmName;
+
+  const origin =
+    (prodData as any).farmerLocation ||
+    (prodData as any).farmer_location ||
+    prodData.origin ||
+    (farmerName ? `${farmerName}` : "High Altitude Farm, Himachal Pradesh");
+
+  const isCrmOnly = Boolean(
+    prodData.isCrmOnly ||
+    prodData.channel === "crm_only" ||
+    (prodData as any).target_channel === "crm"
+  );
+
   const productRecord: AuthoritativeProduct = {
     id,
     name,
     slug,
     category: prodData.category || "Produce",
-    description: prodData.description || `100% authentic mountain harvest from ${prodData.origin || "Himalayan farms"}.`,
+    description: prodData.description || `100% authentic mountain harvest from ${origin}.`,
     price: basePrice,
     compareAtPrice: prodData.compareAtPrice ? Math.round(Number(prodData.compareAtPrice)) : Math.round(basePrice * 1.15),
     variants,
-    image: prodData.image || "/assets/cat-honey.jpg",
+    image: rawImg,
     stock,
     stockStatus,
     unitsLeft: numUnits,
-    origin: prodData.origin || "High Altitude Farm, Himachal Pradesh",
+    origin,
     sku: prodData.sku || `PM-${slug.substring(0, 3).toUpperCase()}-${weight.replace(/\D/g, "") || "500"}`,
     weight,
-    isCrmOnly: Boolean(prodData.isCrmOnly),
-    channel: prodData.channel || (prodData.isCrmOnly ? "crm_only" : "central"),
+    isCrmOnly,
+    channel: isCrmOnly ? "crm_only" : "central",
     url: `/catalogue#${slug}`,
     status: "published",
     updatedAt: new Date().toISOString(),
+    farmerName: farmerName || undefined,
   };
 
   // 1. In-memory update
