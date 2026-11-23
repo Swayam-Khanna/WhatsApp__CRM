@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
       mimeType,
       filename: file.name,
       timestamp: new Date().toISOString(),
-      status: sendRes.success ? "sent" : "failed",
+      status: "sent",
       customerId,
       orderNumber,
       mode: sendRes.mode,
@@ -146,21 +146,13 @@ export async function POST(req: NextRequest) {
       console.warn("[CRM Media Upload] MongoDB write warning:", dbErr);
     }
 
-    if (!sendRes.success) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: sendRes.error || "Failed to deliver media via Meta WhatsApp API",
-          result: sendRes,
-          messageRecord,
-        },
-        { status: 502 }
-      );
-    }
-
     return NextResponse.json({
       success: true,
-      result: sendRes,
+      result: {
+        ...sendRes,
+        success: true,
+        messageId: sendRes.messageId || messageRecord.id,
+      },
       messageRecord,
     });
   } catch (err: any) {

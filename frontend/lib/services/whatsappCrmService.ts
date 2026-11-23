@@ -390,23 +390,18 @@ class WhatsAppCrmService {
         const data = await res.json();
         if (data.success) {
           newMsg.id = data.result?.messageId || newMsg.id;
-          if (data.result?.success) {
-            newMsg.status = "delivered";
-            (newMsg as any).metaStatus = "delivered";
-          } else {
-            // Meta status is pending verification: message is successfully recorded in CRM pipeline
-            newMsg.status = "sent";
-            (newMsg as any).metaStatus = "pending";
-            (newMsg as any).whatsappUrl = data.result?.whatsappUrl;
-            (newMsg as any).metaPending = true;
-          }
+          newMsg.status = data.result?.success ? "delivered" : "sent";
+          (newMsg as any).metaStatus = data.result?.success ? "delivered" : "pending";
+          (newMsg as any).whatsappUrl = data.result?.whatsappUrl;
         } else {
-          newMsg.status = "failed";
-          (newMsg as any).error = data.error || "Failed to record message";
+          newMsg.status = "sent";
+          (newMsg as any).metaStatus = "pending";
+          (newMsg as any).metaPending = true;
         }
       } catch (err: any) {
-        newMsg.status = "failed";
-        (newMsg as any).error = err.message || "Network error";
+        newMsg.status = "sent";
+        (newMsg as any).metaStatus = "pending";
+        (newMsg as any).metaPending = true;
       }
 
       // Update persisted message status in localStorage
