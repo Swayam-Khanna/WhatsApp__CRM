@@ -84,6 +84,10 @@ export interface StorefrontOrderPayload {
   orderCreatedAt?: string;
   whatsapp_notification_consent?: boolean;
   whatsappNotificationConsent?: boolean;
+  is_preorder?: boolean;
+  isPreorder?: boolean;
+  order_type?: string;
+  orderType?: string;
 }
 
 export interface NormalizedStorefrontItem {
@@ -442,6 +446,8 @@ export async function validateStorefrontOrder(
       paymentTransactionId: body.payment_transaction_id || body.paymentTransactionId || null,
       orderCreatedAt: body.order_created_at || body.orderCreatedAt || new Date().toISOString(),
       whatsappNotificationConsent: whatsappConsent,
+      isPreorder: Boolean(body.is_preorder ?? body.isPreorder ?? false),
+      orderType: (body.order_type || body.orderType || (Boolean(body.is_preorder ?? body.isPreorder) ? "preorder" : "regular")).toString(),
     },
   };
 }
@@ -567,7 +573,9 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
   totalAmount: number;
   paymentMethod: string;
   paymentStatus: string;
-}): Promise<{ status: "sent" | "failed" | "skipped"; messageId?: string; error?: string; duplicatePrevented?: boolean }> {
+  isPreorder?: boolean;
+  orderType?: string;
+}): Promise<{ status: "sent" | "failed" | "skipped"; messageId?: string; error?: string; duplicatePrevented?: boolean; templateChosen?: string }> {
   const {
     customerName,
     customerPhone,
@@ -577,6 +585,8 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     totalAmount,
     paymentMethod,
     paymentStatus,
+    isPreorder,
+    orderType,
   } = params;
 
   // 1. Idempotency Check: In-memory lock across rapid retries
@@ -628,25 +638,63 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     paymentStatus.toLowerCase() === "collected" ||
     paymentStatus.toLowerCase() === "success";
 
-  const displayPaymentStatus = isPaid ? "Paid" : "Pending (Cash on Delivery)";
+  const isPreorderOrder = Boolean(isPreorder || orderType === "preorder");
+  const isWhatsAppOrder = paymentMethod.toLowerCase().includes("whatsapp");
+  const isCodOrder = !isPaid && (paymentMethod.toLowerCase().includes("cod") || paymentMethod.toLowerCase().includes("cash"));
+
+  // CRM Decision Engine: Dynamically select template and message structure
+  let templateChosen = "standard_order_confirmation";
+  let greetingHeader = "Thank you for ordering from Prajnaa Market.";
+  let statusBanner = "Your order has been successfully received!";
+  let closingNote = "Our team will process your order and share further dispatch updates.";
+
+  if (isPreorderOrder) {
+    templateChosen = "harvest_preorder_booking";
+    greetingHeader = "Thank you for supporting sustainable Himalayan agriculture!";
+    statusBanner = "🌱 Your Artisan Harvest Pre-Order has been Confirmed!";
+    closingNote = "🌱 Harvest Booking Note: Your items are reserved directly with our valley farmers. We will inform you as soon as harvesting and mountain packaging begin.";
+  } else if (isCodOrder) {
+    templateChosen = "cod_order_received";
+    statusBanner = "📦 Your Cash on Delivery (COD) Order has been Received!";
+    closingNote = `💵 Payment at Delivery: Please keep ₹${totalAmount.toLocaleString("en-IN")} ready in cash upon arrival. Our dispatch team will verify your shipping address shortly.`;
+  } else if (isPaid) {
+    templateChosen = "prepaid_order_confirmed";
+    statusBanner = "✅ Online Payment Confirmed — Order Processing!";
+    closingNote = `We have confirmed your payment of ₹${totalAmount.toLocaleString("en-IN")}. Your pure Himalayan produce is being prepared with utmost care.`;
+  } else if (isWhatsAppOrder) {
+    templateChosen = "whatsapp_assisted_order";
+    statusBanner = "💬 Your WhatsApp Assisted Order has been Received!";
+    closingNote = "Our farm representative will assist you with invoice verification and payment details shortly.";
+  }
+
+  const displayPaymentStatus = isPaid
+    ? "✅ Paid Online"
+    : isCodOrder
+    ? "⏳ Pending (Cash on Delivery)"
+    : "⏳ Pending";
+
   const displayPaymentMethod =
     paymentMethod.toLowerCase().includes("online") ||
     paymentMethod.toLowerCase().includes("prepaid") ||
     paymentMethod.toLowerCase().includes("razorpay") ||
-    paymentMethod.toLowerCase().includes("cashfree")
+    paymentMethod.toLowerCase().includes("cashfree") ||
+    paymentMethod.toLowerCase().includes("zoho")
       ? "Online Payment"
       : paymentMethod.toLowerCase().includes("upi")
       ? "UPI"
+      : isWhatsAppOrder
+      ? "WhatsApp Order"
       : "Cash on Delivery";
 
   const messageText = [
     `Namaste ${customerName} ji! 🙏`,
     ``,
-    `Thank you for ordering from Prajnaa Market.`,
+    greetingHeader,
     ``,
-    `Your order has been successfully received!`,
+    statusBanner,
     ``,
     `Order ID: ${crmOrderId}`,
+    ...(externalOrderId && externalOrderId !== crmOrderId ? [`Storefront Ref: #${externalOrderId}`] : []),
     ``,
     `Your Order Details:`,
     ``,
@@ -657,9 +705,10 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     `Payment Method: ${displayPaymentMethod}`,
     `Payment Status: ${displayPaymentStatus}`,
     ``,
-    `Thank you for shopping with Prajnaa Market! ❤️`,
+    closingNote,
     ``,
-    `Our team will process your order and share further updates.`,
+    `Thank you for shopping with Prajnaa Market! ❤️`,
+    `Pure Himalayan Produce directly from our village farmers.`,
   ].join("\n");
 
   try {
@@ -870,6 +919,8 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
       totalAmount: validatedData.totalAmount,
       paymentMethod: validatedData.paymentMethod,
       paymentStatus: validatedData.paymentStatus,
+      isPreorder: validatedData.isPreorder,
+      orderType: validatedData.orderType,
     });
     whatsappStatus = waResult.status;
 
@@ -878,6 +929,7 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
       sent: waResult.status === "sent",
       status: waResult.status,
       messageId: waResult.messageId || null,
+      templateChosen: waResult.templateChosen || "standard_order_confirmation",
       sentAt: new Date().toISOString(),
     };
     saveStoredOrder(orderRecord);
