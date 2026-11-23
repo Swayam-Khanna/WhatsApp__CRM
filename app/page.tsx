@@ -1524,7 +1524,10 @@ export default function PrajnaaMasterCrmApp() {
 
       // 1. Primary: Fetch directly from authoritative CRM products API (/api/crm/products)
       try {
-        const res = await fetch("/api/crm/products");
+        const res = await fetch("/api/crm/products", {
+          cache: "no-store",
+          headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
+        });
         if (res.ok) {
           const data = await res.json();
           if (data && Array.isArray(data.products) && data.products.length > 0) {
@@ -2407,18 +2410,26 @@ export default function PrajnaaMasterCrmApp() {
       // Initial startup sync
       safeSyncOrders();
       safeSyncMessages();
+      syncProductsCatalog(false);
 
-      // Memory-friendly 5-second polling interval (skips when browser tab is inactive/hidden)
+      // Memory-friendly polling interval (skips when browser tab is inactive/hidden)
+      let pollCounter = 0;
       const interval = setInterval(() => {
         if (typeof document !== "undefined" && document.hidden) return;
         safeSyncOrders();
         safeSyncMessages();
+        pollCounter++;
+        // Keep products catalog fresh every 10 seconds or immediately if empty
+        if (pollCounter % 2 === 0) {
+          syncProductsCatalog(false);
+        }
       }, 5000);
 
       const handleVisibilityOrFocus = () => {
         if (typeof document !== "undefined" && !document.hidden) {
           safeSyncOrders();
           safeSyncMessages();
+          syncProductsCatalog(false);
         }
       };
 
@@ -2426,6 +2437,8 @@ export default function PrajnaaMasterCrmApp() {
       document.addEventListener("visibilitychange", handleVisibilityOrFocus);
       window.addEventListener("prajnaa_order_placed", safeSyncOrders);
       window.addEventListener("storage", safeSyncOrders);
+      const handleProductUpdate = () => syncProductsCatalog(false);
+      window.addEventListener("prajnaa_product_updated", handleProductUpdate);
 
       return () => {
         clearInterval(interval);
@@ -2433,6 +2446,7 @@ export default function PrajnaaMasterCrmApp() {
         document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
         window.removeEventListener("prajnaa_order_placed", safeSyncOrders);
         window.removeEventListener("storage", safeSyncOrders);
+        window.removeEventListener("prajnaa_product_updated", handleProductUpdate);
       };
     }
   }, []);

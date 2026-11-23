@@ -21,12 +21,21 @@ export async function GET(req: NextRequest) {
     const baseUrl = getAppBaseUrl(host);
     const products = await getAuthoritativeCrmProducts(baseUrl);
 
-    return NextResponse.json({
-      success: true,
-      count: products.length,
-      products,
-      generatedAt: new Date().toISOString(),
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        count: products.length,
+        products,
+        generatedAt: new Date().toISOString(),
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+          "Pragma": "no-cache",
+          "Expires": "0",
+        },
+      }
+    );
   } catch (err: any) {
     console.error("[CRM Products GET Error]:", err);
     return NextResponse.json(
