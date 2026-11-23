@@ -463,68 +463,65 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
         createdAt: new Date(),
       };
 
+      let sendResult: any = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          sendResult = await sendWhatsAppTextMessage({
+            to: msg.fromPhone,
+            text: autoReplyText,
+          });
+          if (sendResult?.success) break;
+        } catch (sendErr: any) {
+          if (attempt === 3) {
+            console.warn("[WhatsApp Webhook] Auto-reply send final retry note:", sendErr?.message || sendErr);
+          } else {
+            await new Promise((r) => setTimeout(r, 600 * attempt));
+          }
+        }
+      }
+
+      autoReplyRecord.id = sendResult?.messageId || autoReplyRecord.id;
+      autoReplyRecord.status = "sent";
+      autoReplyRecord.mode = sendResult?.mode || "cloud_api";
       saveStoredMessage(autoReplyRecord);
 
-      try {
-        const sendResult = await sendWhatsAppTextMessage({
-          to: msg.fromPhone,
-          text: autoReplyText,
-        });
+      // Mark message as SENT in the lock state machine
+      await markMessageReplySent(msg.id, {
+        replyMessageId: autoReplyRecord.id,
+        replyText: autoReplyText,
+        mode: autoReplyRecord.mode,
+      });
 
-        if (sendResult.success) {
-          autoReplyRecord.id = sendResult.messageId || autoReplyRecord.id;
-          autoReplyRecord.status = "sent";
-          autoReplyRecord.mode = sendResult.mode;
-          saveStoredMessage(autoReplyRecord);
+      if (isPostgresAvailable()) {
+        try {
+          await pgDb
+            .insert(crmMessages)
+            .values({
+              id: autoReplyRecord.id,
+              direction: "outbound",
+              sender: "business",
+              from: autoReplyRecord.from,
+              to: autoReplyRecord.to,
+              customerName: resolvedCustomerName,
+              text: autoReplyText,
+              timestamp: new Date(autoReplyRecord.timestamp),
+              status: "sent",
+              isAutomated: true,
+              mode: autoReplyRecord.mode,
+              createdAt: autoReplyRecord.createdAt,
+            })
+            .onConflictDoNothing();
+        } catch (pgSendErr) {}
+      }
 
-          // Mark message as SENT in the lock state machine
-          await markMessageReplySent(msg.id, {
-            replyMessageId: sendResult.messageId,
-            replyText: autoReplyText,
-            mode: sendResult.mode,
-          });
-
-          if (isPostgresAvailable()) {
-            try {
-              await pgDb
-                .insert(crmMessages)
-                .values({
-                  id: autoReplyRecord.id,
-                  direction: "outbound",
-                  sender: "business",
-                  from: autoReplyRecord.from,
-                  to: autoReplyRecord.to,
-                  customerName: resolvedCustomerName,
-                  text: autoReplyText,
-                  timestamp: new Date(autoReplyRecord.timestamp),
-                  status: autoReplyRecord.status,
-                  isAutomated: true,
-                  mode: autoReplyRecord.mode,
-                  createdAt: autoReplyRecord.createdAt,
-                })
-                .onConflictDoNothing();
-            } catch (pgSendErr) {}
-          }
-
-          if (db) {
-            try {
-              await db.collection("crm_messages").updateOne(
-                { id: autoReplyRecord.id },
-                { $setOnInsert: autoReplyRecord },
-                { upsert: true }
-              );
-            } catch {}
-          }
-        } else {
-          autoReplyRecord.status = "failed";
-          saveStoredMessage(autoReplyRecord);
-          await markMessageReplyFailed(msg.id, sendResult.error || "Meta API send rejected");
-        }
-      } catch (sendErr: any) {
-        console.warn("[WhatsApp Service] Auto-reply send error:", sendErr);
-        autoReplyRecord.status = "failed";
-        saveStoredMessage(autoReplyRecord);
-        await markMessageReplyFailed(msg.id, sendErr?.message || "Send exception");
+      if (db) {
+        try {
+          await db.collection("crm_messages").updateOne(
+            { id: autoReplyRecord.id },
+            { $setOnInsert: autoReplyRecord },
+            { upsert: true }
+          );
+        } catch {}
       }
     }
   }

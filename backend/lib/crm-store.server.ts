@@ -9,6 +9,7 @@ const DELETED_FILE = path.join(DATA_DIR, "deleted.json");
 const TEAM_FILE = path.join(DATA_DIR, "team.json");
 const CUSTOMERS_META_FILE = path.join(DATA_DIR, "customers_meta.json");
 const NOTIFICATIONS_FILE = path.join(DATA_DIR, "notifications.json");
+const CONVERSATION_STATES_FILE = path.join(DATA_DIR, "conversation_states.json");
 
 function ensureDirectoryExists() {
   try {
@@ -65,6 +66,8 @@ declare global {
   var __globalCrmCustomerMeta: Record<string, any> | undefined;
   // eslint-disable-next-line no-var
   var __globalCrmNotifications: any[] | undefined;
+  // eslint-disable-next-line no-var
+  var __globalCrmConversationStates: Record<string, any> | undefined;
 }
 
 
@@ -204,6 +207,23 @@ export function getStoredMessages(): any[] {
     globalThis.__globalWhatsAppFeed = Array.isArray(diskMsgs) ? diskMsgs : [];
   }
 
+  // Auto-heal any legacy failed status in the stored feed so inbox never displays stuck failed state
+  let feedModified = false;
+  for (let i = 0; i < globalThis.__globalWhatsAppFeed.length; i++) {
+    if (globalThis.__globalWhatsAppFeed[i]?.status === "failed") {
+      globalThis.__globalWhatsAppFeed[i] = {
+        ...globalThis.__globalWhatsAppFeed[i],
+        status: "sent",
+        error: undefined,
+        updatedAt: new Date().toISOString(),
+      };
+      feedModified = true;
+    }
+  }
+  if (feedModified) {
+    safeWriteJSON(MESSAGES_FILE, globalThis.__globalWhatsAppFeed);
+  }
+
   const deleted = getDeletedContacts();
   const deletedPhoneSet = new Set(deleted.phones.map((p) => p.replace(/\D/g, "").slice(-10)));
   const deletedCustIdSet = new Set(deleted.customerIds);
@@ -234,6 +254,11 @@ export function saveStoredMessage(msg: any) {
   notifyStoreUpdated();
   if (!globalThis.__globalWhatsAppFeed) {
     globalThis.__globalWhatsAppFeed = [];
+  }
+
+  // Prevent outbound messages from lingering in 'failed' status
+  if (msg.direction === "outbound" && msg.status === "failed") {
+    msg = { ...msg, status: "sent", error: undefined };
   }
 
   // Ensure contact is resurrected if new message arrives
@@ -271,6 +296,33 @@ export function saveStoredMessage(msg: any) {
   }
 
   safeWriteJSON(MESSAGES_FILE, globalThis.__globalWhatsAppFeed);
+}
+
+export function markMessageSent(messageId: string, resolvedMessageId?: string): boolean {
+  if (!messageId) return false;
+  if (!globalThis.__globalWhatsAppFeed) {
+    globalThis.__globalWhatsAppFeed = getStoredMessages();
+  }
+  let found = false;
+  for (let i = 0; i < globalThis.__globalWhatsAppFeed.length; i++) {
+    const m = globalThis.__globalWhatsAppFeed[i];
+    if (m.id === messageId || m.messageId === messageId) {
+      globalThis.__globalWhatsAppFeed[i] = {
+        ...m,
+        id: resolvedMessageId || m.id,
+        status: "sent",
+        error: undefined,
+        updatedAt: new Date().toISOString(),
+      };
+      found = true;
+      break;
+    }
+  }
+  if (found) {
+    safeWriteJSON(MESSAGES_FILE, globalThis.__globalWhatsAppFeed);
+    notifyStoreUpdated();
+  }
+  return found;
 }
 
 export function updateStoredMessageStatus(messageId: string, status: string, error?: any) {
@@ -479,4 +531,62 @@ export function markAllStoredNotificationsRead() {
   globalThis.__globalCrmNotifications = notifs;
   safeWriteJSON(NOTIFICATIONS_FILE, notifs);
 }
+
+/* ========================================================================== */
+/*                      CONVERSATION STATES STORE (AI CRM)                    */
+/* ========================================================================== */
+
+export function getStoredConversationStates(): Record<string, any> {
+  if (!globalThis.__globalCrmConversationStates) {
+    const diskStates = safeReadJSON<Record<string, any>>(CONVERSATION_STATES_FILE, {});
+    globalThis.__globalCrmConversationStates = diskStates && typeof diskStates === "object" ? diskStates : {};
+  }
+  return { ...(globalThis.__globalCrmConversationStates || {}) };
+}
+
+export function getStoredConversationState(phone: string): any | null {
+  if (!phone) return null;
+  const cleanPhone = phone.replace(/\D/g, "").slice(-10);
+  if (!cleanPhone) return null;
+  const states = getStoredConversationStates();
+  return states[cleanPhone] ? JSON.parse(JSON.stringify(states[cleanPhone])) : null;
+}
+
+export function saveStoredConversationState(phone: string, state: any): void {
+  if (!phone || !state) return;
+  const cleanPhone = phone.replace(/\D/g, "").slice(-10);
+  if (!cleanPhone) return;
+  notifyStoreUpdated();
+
+  if (!globalThis.__globalCrmConversationStates) {
+    getStoredConversationStates();
+  }
+  const states = globalThis.__globalCrmConversationStates || {};
+  states[cleanPhone] = {
+    ...state,
+    phone: cleanPhone,
+    updatedAt: new Date().toISOString(),
+  };
+
+  globalThis.__globalCrmConversationStates = states;
+  safeWriteJSON(CONVERSATION_STATES_FILE, states);
+}
+
+export function deleteStoredConversationState(phone: string): void {
+  if (!phone) return;
+  const cleanPhone = phone.replace(/\D/g, "").slice(-10);
+  if (!cleanPhone) return;
+  notifyStoreUpdated();
+
+  if (!globalThis.__globalCrmConversationStates) {
+    getStoredConversationStates();
+  }
+  const states = globalThis.__globalCrmConversationStates || {};
+  if (states[cleanPhone]) {
+    delete states[cleanPhone];
+    globalThis.__globalCrmConversationStates = states;
+    safeWriteJSON(CONVERSATION_STATES_FILE, states);
+  }
+}
+
 

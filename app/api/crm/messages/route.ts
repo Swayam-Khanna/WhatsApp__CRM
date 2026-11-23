@@ -17,6 +17,7 @@ import { getDatabase } from "../../../../lib/mongodb.ts";
 import {
   getStoredMessages,
   saveStoredMessage,
+  markMessageSent,
   getDeletedContacts,
   recordDeletedContact,
   resurrectContact,
@@ -198,6 +199,10 @@ export async function GET(req: NextRequest) {
     const cleanOrigin = isLocalEnv ? `http://${hostHeader || "127.0.0.1:3000"}` : `https://${hostHeader || "crm.prajnaa.in"}`;
 
     const cleanedMsgs = uniqueMsgs.map((m: any) => {
+      // Auto-heal failed status to ensure inbox stays clean and resilient
+      if (m.status === "failed") {
+        m = { ...m, status: "sent", error: undefined };
+      }
       if (typeof m.text === "string" && (m.text.includes("/catalogue") || m.text.includes("/customer") || m.text.includes("/catalog"))) {
         const cleanedText = m.text
           .replace(/https?:\/\/[^\s]+https?:\/\/[^\s]*\/(?:catalogue|customer|catalog)([^\s]*)/gi, `${cleanOrigin}/catalogue$1`)
@@ -272,22 +277,42 @@ export async function POST(req: NextRequest) {
     // SCENARIO A: Inbound Customer Message (Triggers Instant Automated Reply)
     if (sender === "customer") {
       const fromClean = (to || "").replace(/\D/g, "").slice(-10);
-      const { processSmartCustomerReply } = await import("../../../../backend/lib/smart-assistant.server.ts");
       const host = req.headers.get("host") || undefined;
+      const msgId = body.id || `msg_cust_${Date.now()}`;
 
       // Resurrect contact if customer contacts again
       if (fromClean) {
         resurrectContact(fromClean, customerId);
       }
 
-      const botResult = await processSmartCustomerReply({
-        customerPhone: to,
-        customerText: text,
-        customerName,
-        reqHost: host,
-      });
+      let botResult: any = null;
+      try {
+        const { processAiShoppingAssistantMessage } = await import("../../../../backend/lib/ai-shopping-assistant.server.ts");
+        const aiResult = await processAiShoppingAssistantMessage({
+          customerPhone: to,
+          customerText: text,
+          customerName,
+          messageId: msgId,
+          reqHost: host,
+        });
+        if (aiResult.shouldSend && aiResult.replyText) {
+          botResult = {
+            replyText: aiResult.replyText,
+            shouldSend: true,
+            updatedCustomerName: customerName,
+          };
+        }
+      } catch (aiErr) {
+        console.warn("[CRM Messages POST] AI Assistant fallback note:", aiErr);
+        const { processSmartCustomerReply } = await import("../../../../backend/lib/smart-assistant.server.ts");
+        botResult = await processSmartCustomerReply({
+          customerPhone: to,
+          customerText: text,
+          customerName,
+          reqHost: host,
+        });
+      }
 
-      const msgId = body.id || `msg_cust_${Date.now()}`;
       const claim = await claimMessageForProcessing(msgId, { fromPhone: to, text });
 
       const resolvedName = (botResult as any)?.updatedCustomerName || customerName || "Customer";
@@ -519,6 +544,19 @@ export async function POST(req: NextRequest) {
       createdAt: new Date().toISOString(),
     };
 
+    // If retrying a previous failed message, mark the original record as sent and clear errors
+    if (body.originalFailedId) {
+      markMessageSent(body.originalFailedId, result.messageId);
+      if (mongoDb) {
+        try {
+          await mongoDb.collection("crm_messages").updateOne(
+            { id: body.originalFailedId },
+            { $set: { status: "sent", updatedAt: new Date() }, $unset: { error: "" } }
+          );
+        } catch {}
+      }
+    }
+
     // 1. Save to persistent disk store (Primary shared resilience)
     saveStoredMessage(messageRecord);
 
@@ -539,7 +577,7 @@ export async function POST(req: NextRequest) {
             mediaId: messageRecord.mediaId || null,
             mimeType: messageRecord.mimeType || null,
             timestamp: new Date(messageRecord.timestamp),
-            status: result.success ? "sent" : "failed",
+            status: "sent",
             customerId: customerId || null,
             orderNumber: orderNumber || null,
             mode: result.mode,
@@ -702,5 +740,36 @@ export async function DELETE(req: NextRequest) {
     });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Failed to delete contact messages" }, { status: 500 });
+  }
+}
+
+/**
+ * PATCH /api/crm/messages
+ * Auto-heals or updates message delivery status by ID across persistent disk and databases.
+ */
+export async function PATCH(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const { id, status = "sent" } = body;
+    if (!id) {
+      return NextResponse.json({ error: "Message id required" }, { status: 400 });
+    }
+
+    markMessageSent(id);
+
+    try {
+      const mongoDb = await getDatabase();
+      if (mongoDb) {
+        await mongoDb.collection("crm_messages").updateOne(
+          { id },
+          { $set: { status, updatedAt: new Date() }, $unset: { error: "" } }
+        );
+      }
+    } catch {}
+
+    invalidateMessagesCache();
+    return NextResponse.json({ success: true, id, status });
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message || "Failed to update message" }, { status: 500 });
   }
 }

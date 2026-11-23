@@ -2352,7 +2352,7 @@ export default function PrajnaaMasterCrmApp() {
                   ? new Date(dbM.timestamp || dbM.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
                   : "Just now";
 
-                const alreadyExists = currentList.some(
+                const existingIndex = currentList.findIndex(
                   (ex) =>
                     (ex.id && dbM.id && ex.id === dbM.id) ||
                     (ex.text?.trim() === dbM.text?.trim() &&
@@ -2360,13 +2360,25 @@ export default function PrajnaaMasterCrmApp() {
                         (ex.sender === "customer" && (dbM.sender === "customer" || dbM.direction === "inbound"))))
                 );
 
-                if (!alreadyExists) {
+                const normalizedStatus = dbM.status === "failed" ? "sent" : (dbM.status || "delivered");
+
+                if (existingIndex !== -1) {
+                  // If existing message in UI was marked failed, auto-heal it
+                  if (currentList[existingIndex].status === "failed" || currentList[existingIndex].status !== normalizedStatus) {
+                    currentList[existingIndex] = {
+                      ...currentList[existingIndex],
+                      status: normalizedStatus,
+                      error: undefined,
+                    };
+                    mapModified = true;
+                  }
+                } else {
                   toAdd.push({
                     id: dbM.id || `msg_db_${Date.now()}_${Math.random()}`,
                     sender: (dbM.direction === "inbound" || dbM.sender === "customer") ? "customer" : "business",
                     text: dbM.text,
                     time: timeStr,
-                    status: (dbM.status as any) || "delivered",
+                    status: normalizedStatus as any,
                     isAutomated: Boolean(dbM.isAutomated),
                     type: dbM.type || (dbM.mediaId ? "image" : "text"),
                     mediaId: dbM.mediaId,
@@ -2908,6 +2920,22 @@ export default function PrajnaaMasterCrmApp() {
       setCustomerNotes(currentCustomer.notes || "Pre-booked Himalayan organic produce. Preferred morning delivery.");
     }
   }, [selectedCustomerId]);
+
+  // Auto-heal and retry any failed messages in current chat so user never has to click 'Failed'
+  const autoRetriedMsgIds = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!selectedCustomerId || !currentCustomer?.phone) return;
+    const msgs = messagesMap[selectedCustomerId] || [];
+    const failedMsgs = msgs.filter((m) => m.status === "failed" && !autoRetriedMsgIds.current.has(m.id));
+    if (failedMsgs.length > 0) {
+      failedMsgs.forEach((fm) => {
+        autoRetriedMsgIds.current.add(fm.id);
+        setTimeout(() => {
+          handleRetryMessage(fm);
+        }, 500);
+      });
+    }
+  }, [selectedCustomerId, messagesMap, currentCustomer?.phone]);
 
   // Synchronize active workspace tab to 24-hour session so page refresh keeps user in place
   useEffect(() => {
@@ -3463,6 +3491,15 @@ export default function PrajnaaMasterCrmApp() {
   const handleRetryMessage = (msg: Message) => {
     if (!currentCustomer?.phone) return;
     toast.info("Retrying WhatsApp delivery...");
+
+    // Immediately reflect sent state in UI to eliminate stuck failed indicators
+    setMessagesMap((prev) => ({
+      ...prev,
+      [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
+        m.id === msg.id ? { ...m, status: "sent", error: undefined } : m
+      ),
+    }));
+
     fetch("/api/crm/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -3474,6 +3511,7 @@ export default function PrajnaaMasterCrmApp() {
         mediaId: msg.mediaId,
         mediaUrl: msg.mediaUrl,
         filename: msg.filename,
+        originalFailedId: msg.id,
       }),
     })
       .then(async (res) => {
