@@ -544,9 +544,14 @@ export async function POST(req: NextRequest) {
       createdAt: new Date().toISOString(),
     };
 
-    // If retrying a previous failed message, mark the original record as sent and clear errors
+    // If retrying a previous failed message, mark the original record as sent and clear errors across all tiers
     if (body.originalFailedId) {
       markMessageSent(body.originalFailedId, result.messageId);
+      if (isPostgresAvailable()) {
+        try {
+          await pgDb.update(crmMessages).set({ status: "sent" }).where(eq(crmMessages.id, body.originalFailedId));
+        } catch {}
+      }
       if (mongoDb) {
         try {
           await mongoDb.collection("crm_messages").updateOne(
@@ -756,6 +761,12 @@ export async function PATCH(req: NextRequest) {
     }
 
     markMessageSent(id);
+
+    try {
+      if (isPostgresAvailable()) {
+        await pgDb.update(crmMessages).set({ status }).where(eq(crmMessages.id, id));
+      }
+    } catch {}
 
     try {
       const mongoDb = await getDatabase();

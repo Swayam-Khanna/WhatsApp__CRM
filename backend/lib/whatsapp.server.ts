@@ -588,13 +588,10 @@ export function buildItemizedCrmOrderConfirmationMessage(order: {
   paymentMethod?: string;
   shippingPaise?: number;
   discountPaise?: number;
-<<<<<<< HEAD
   isPreorder?: boolean;
   orderType?: string;
-=======
   deliveryAddress?: string;
   shippingAddressSnapshot?: any;
->>>>>>> 1cd9377 (fix: include full delivery address in WhatsApp confirmation and CRM order view)
 }): string {
   const formatInr = (paise: number) => `₹${Math.round(paise / 100).toLocaleString("en-IN")}`;
   const isPaid =

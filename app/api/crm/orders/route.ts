@@ -459,13 +459,10 @@ export async function POST(req: Request) {
           paymentMethod: persistedOrder.paymentMethod,
           shippingPaise: persistedOrder.shippingPaise,
           discountPaise: persistedOrder.discountPaise,
-<<<<<<< HEAD
           isPreorder: persistedOrder.isPreorder,
           orderType: persistedOrder.orderType,
-=======
           deliveryAddress: fullDeliveryAddress,
           shippingAddressSnapshot: persistedOrder.shippingAddressSnapshot,
->>>>>>> 1cd9377 (fix: include full delivery address in WhatsApp confirmation and CRM order view)
         });
 
         const sendResult = await sendWhatsAppTextMessage({
