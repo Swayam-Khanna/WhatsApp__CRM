@@ -271,6 +271,25 @@ export async function validateStorefrontOrder(
     deliveryAddressStr = (body.delivery_address || body.deliveryAddress || "").toString().trim();
   }
 
+  const rawSnap = ((body as any).shipping_address_snapshot || (body as any).shippingAddressSnapshot || {}) as Record<string, any>;
+  if (!extractedCity && rawSnap.city) extractedCity = rawSnap.city.toString().trim();
+  if (!extractedState && rawSnap.state) extractedState = rawSnap.state.toString().trim();
+  if (!extractedPincode && (rawSnap.postalCode || rawSnap.pincode || rawSnap.pin_code)) {
+    extractedPincode = (rawSnap.postalCode || rawSnap.pincode || rawSnap.pin_code || "").toString().trim();
+  }
+  if (!deliveryAddressStr || deliveryAddressStr === "Customer Delivery Address") {
+    const snapParts = [
+      rawSnap.addressLine1 || rawSnap.address1 || rawSnap.line1 || rawSnap.street || "",
+      rawSnap.addressLine2 || rawSnap.address2 || rawSnap.line2 || rawSnap.landmark || "",
+      extractedCity,
+      extractedState,
+      extractedPincode ? `PIN: ${extractedPincode}` : "",
+    ].filter(Boolean);
+    if (snapParts.length > 0) {
+      deliveryAddressStr = snapParts.join(", ");
+    }
+  }
+
   if (!deliveryAddressStr || deliveryAddressStr.length < 5) {
     return {
       valid: false,
@@ -640,6 +659,10 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
   paymentStatus: string;
   isPreorder?: boolean;
   orderType?: string;
+  deliveryAddress?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
 }): Promise<{ status: "sent" | "failed" | "skipped"; messageId?: string; error?: string; duplicatePrevented?: boolean; templateChosen?: string }> {
   const {
     customerName,
@@ -655,6 +678,10 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     paymentStatus,
     isPreorder,
     orderType,
+    deliveryAddress,
+    city,
+    state,
+    pincode,
   } = params;
 
   // 1. Idempotency Check: In-memory lock across rapid retries
@@ -792,6 +819,13 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     ``,
     `Payment Method: ${displayPaymentMethod}`,
     `Payment Status: ${displayPaymentStatus}`,
+    ...(deliveryAddress || city || pincode
+      ? [
+          ``,
+          `📍 Delivery Address:`,
+          `${deliveryAddress || [city, state, pincode].filter(Boolean).join(", ")}`,
+        ]
+      : []),
     ``,
     closingNote,
     ``,
@@ -886,7 +920,16 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
   });
 
   // 2. Build Authoritative CRM Order Record
-  const fullAddress = `${validatedData.deliveryAddress}${validatedData.city ? `, ${validatedData.city}` : ""}${validatedData.state ? `, ${validatedData.state}` : ""} - ${validatedData.pincode}`;
+  let fullAddress = validatedData.deliveryAddress;
+  if (validatedData.city && !fullAddress.toLowerCase().includes(validatedData.city.toLowerCase())) {
+    fullAddress += `, ${validatedData.city}`;
+  }
+  if (validatedData.state && !fullAddress.toLowerCase().includes(validatedData.state.toLowerCase())) {
+    fullAddress += `, ${validatedData.state}`;
+  }
+  if (validatedData.pincode && !fullAddress.includes(validatedData.pincode)) {
+    fullAddress += ` - ${validatedData.pincode}`;
+  }
 
   const orderRecord: any = {
     id: crmOrderId,
@@ -903,10 +946,15 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
     pincode: validatedData.pincode,
     deliveryInstructions: validatedData.deliveryInstructions || "",
     shippingAddressSnapshot: {
+      fullName: validatedData.customerName,
+      phone: validatedData.formattedPhone,
       street: validatedData.deliveryAddress,
+      line1: validatedData.deliveryAddress,
+      addressLine1: validatedData.deliveryAddress,
       city: validatedData.city || "",
       state: validatedData.state || "",
       pincode: validatedData.pincode,
+      postalCode: validatedData.pincode,
       instructions: validatedData.deliveryInstructions || "",
     },
     items: validatedData.items,
@@ -1036,6 +1084,10 @@ export async function processStorefrontOrder(validatedData: any): Promise<{
       paymentStatus: validatedData.paymentStatus,
       isPreorder: validatedData.isPreorder,
       orderType: validatedData.orderType,
+      deliveryAddress: fullAddress,
+      city: validatedData.city,
+      state: validatedData.state,
+      pincode: validatedData.pincode,
     });
     whatsappStatus = waResult.status;
 

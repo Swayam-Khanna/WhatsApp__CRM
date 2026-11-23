@@ -386,7 +386,17 @@ export async function POST(req: Request) {
       whatsappNumber: targetPhone,
       customerEmail,
       deliveryAddress: fullDeliveryAddress,
-      shippingAddressSnapshot: fullDeliveryAddress,
+      shippingAddressSnapshot: {
+        fullName: customerName,
+        phone: customerPhone,
+        street: fullDeliveryAddress,
+        line1: fullDeliveryAddress,
+        addressLine1: fullDeliveryAddress,
+        city: newOrder.city || "",
+        state: newOrder.state || "",
+        pincode: extractedPincode,
+        postalCode: extractedPincode,
+      },
       pincode: extractedPincode,
       items: normalizedItems,
       totalPaise: Math.round(totalPaise),
@@ -449,8 +459,13 @@ export async function POST(req: Request) {
           paymentMethod: persistedOrder.paymentMethod,
           shippingPaise: persistedOrder.shippingPaise,
           discountPaise: persistedOrder.discountPaise,
+<<<<<<< HEAD
           isPreorder: persistedOrder.isPreorder,
           orderType: persistedOrder.orderType,
+=======
+          deliveryAddress: fullDeliveryAddress,
+          shippingAddressSnapshot: persistedOrder.shippingAddressSnapshot,
+>>>>>>> 1cd9377 (fix: include full delivery address in WhatsApp confirmation and CRM order view)
         });
 
         const sendResult = await sendWhatsAppTextMessage({

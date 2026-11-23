@@ -2017,10 +2017,10 @@ export default function PrajnaaMasterCrmApp() {
                     isVip: orderTotal > 1500,
                     avatar: "",
                     address: {
-                      line1: snap.line1 || snap.addressLine1 || "12 Mall Road",
-                      city: snap.city || "Dehradun",
-                      state: snap.state || "Uttarakhand",
-                      pincode: snap.postalCode || "248001",
+                      line1: snap.line1 || snap.addressLine1 || snap.street || ord.deliveryAddress || "12 Mall Road",
+                      city: snap.city || ord.city || "Dehradun",
+                      state: snap.state || ord.state || "Uttarakhand",
+                      pincode: snap.postalCode || snap.pincode || ord.pincode || "248001",
                       country: "India",
                     },
                     unreadCount: 0,
@@ -4265,9 +4265,28 @@ export default function PrajnaaMasterCrmApp() {
           shipping: ord.shippingPaise ? ord.shippingPaise / 100 : 0,
           paymentMethod: ord.paymentMethod || "COD",
           trackingNumber: ord.trackingId || "",
-          shippingAddress: ord.shippingAddressSnapshot
-            ? `${ord.shippingAddressSnapshot.line1 || ""}, ${ord.shippingAddressSnapshot.city || ""}`
-            : "",
+          shippingAddress: (() => {
+            if (typeof ord.deliveryAddress === "string" && ord.deliveryAddress.trim() && ord.deliveryAddress.trim() !== "," && ord.deliveryAddress.trim() !== ", ") {
+              return ord.deliveryAddress.trim();
+            }
+            if (typeof ord.delivery_address === "string" && ord.delivery_address.trim() && ord.delivery_address.trim() !== "," && ord.delivery_address.trim() !== ", ") {
+              return ord.delivery_address.trim();
+            }
+            if (typeof ord.shippingAddressSnapshot === "string" && ord.shippingAddressSnapshot.trim() && ord.shippingAddressSnapshot.trim() !== "," && ord.shippingAddressSnapshot.trim() !== ", ") {
+              return ord.shippingAddressSnapshot.trim();
+            }
+            if (ord.shippingAddressSnapshot && typeof ord.shippingAddressSnapshot === "object") {
+              const snap = ord.shippingAddressSnapshot;
+              const street = snap.line1 || snap.street || snap.addressLine1 || snap.address1 || "";
+              const street2 = snap.line2 || snap.landmark || snap.addressLine2 || "";
+              const city = snap.city || "";
+              const state = snap.state || "";
+              const pin = snap.pincode || snap.pin_code || snap.postalCode || "";
+              const parts = [street, street2, city, state, pin ? `PIN: ${pin}` : ""].filter(Boolean);
+              if (parts.length > 0) return parts.join(", ");
+            }
+            return "";
+          })(),
         });
       }
     });
@@ -9871,7 +9890,7 @@ export default function PrajnaaMasterCrmApp() {
                     <div>
                       <span className="text-neutral-400 text-[11px] block">Delivery Address</span>
                       <p className="font-medium text-neutral-800 dark:text-slate-200 mt-0.5 leading-relaxed">
-                        {selectedOrderForView.shippingAddress || "Uttarakhand, India"}
+                        {(selectedOrderForView.shippingAddress && selectedOrderForView.shippingAddress.trim() !== "," && selectedOrderForView.shippingAddress.trim() !== ", ") ? selectedOrderForView.shippingAddress : "Himachal Pradesh, India"}
                       </p>
                     </div>
 
