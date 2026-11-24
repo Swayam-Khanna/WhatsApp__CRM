@@ -16,6 +16,8 @@ export interface WhatsAppStatusUpdate {
   status: "sent" | "delivered" | "read" | "failed";
   timestamp: string;
   error?: string;
+  errorCode?: number;
+  errorDetails?: string;
 }
 
 export interface InboundWhatsAppMessage {
@@ -1606,7 +1608,9 @@ export function parseInboundWebhookPayload(payload: any): {
               recipientPhone: st.recipient_id,
               status: st.status,
               timestamp,
-              error: st.errors?.[0]?.message,
+              error: st.errors?.[0]?.message || st.errors?.[0]?.title || (st.errors?.[0]?.code ? `Code ${st.errors[0].code}` : undefined),
+              errorCode: st.errors?.[0]?.code,
+              errorDetails: st.errors?.[0]?.error_data?.details,
             });
           }
         }

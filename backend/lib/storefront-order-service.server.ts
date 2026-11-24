@@ -457,6 +457,8 @@ export async function validateStorefrontOrder(
 
   if (rawDeliveryCharge !== undefined && rawDeliveryCharge !== null && !isNaN(Number(rawDeliveryCharge))) {
     deliveryCharge = Math.max(0, Number(rawDeliveryCharge));
+  } else if (body.total_amount !== undefined && Math.abs(Number(body.total_amount) - (subtotal - discount)) <= 2) {
+    deliveryCharge = 0;
   } else {
     if (calculatedSubtotal >= 999) {
       deliveryCharge = 0;
@@ -741,8 +743,8 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
   }
 
   // 3. Format individual item details matching master prompt specifications
-  const firstName = customerName.trim().split(" ")[0] || "ji";
-  const displayCustName = firstName.toLowerCase() === "ji" ? "ji" : `${firstName} ji`;
+  const safeName = (customerName || "").trim();
+  const displayCustName = safeName ? `${safeName} ji` : "ji";
 
   const isPaid =
     paymentStatus.toLowerCase() === "paid" ||
@@ -840,7 +842,7 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
   }
 
   messageLines.push(
-    `Total Amount: ₹${totalAmount.toLocaleString("en-IN")}`,
+    `Total Order Amount: ₹${totalAmount.toLocaleString("en-IN")}`,
     ``,
     `Payment Method: ${displayPaymentMethod}`,
     `Payment Status: ${displayPaymentStatus}`,

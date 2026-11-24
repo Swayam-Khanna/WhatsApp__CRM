@@ -235,9 +235,9 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
     const fromClean = (msg.fromPhone || "").replace(/\D/g, "").slice(-10);
     const isAdminSender = fromClean === adminPhone;
 
-    // Detect outbound message sent by store admin directly from their phone's WhatsApp (e.g. WhatsApp Business App)
+    // Detect outbound message sent by store admin directly to a customer (e.g. WhatsApp Business App)
     const toClean = (msg.toPhone || "").replace(/\D/g, "").slice(-10);
-    const isOutboundFromPhone = isAdminSender && Boolean(toClean && toClean !== adminPhone);
+    const isOutboundFromPhone = Boolean(msg.toPhone && toClean && toClean !== adminPhone && fromClean === adminPhone);
 
     const targetFrom = isOutboundFromPhone
       ? (process.env.ADMIN_WHATSAPP_NUMBER || "918091265690")
@@ -248,7 +248,7 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
 
     // 1. Evaluate Advanced AI Shopping & Customer Support Assistant
     let botResult: any = null;
-    if (!isAdminSender && !isOutboundFromPhone) {
+    if (!isOutboundFromPhone) {
       try {
         const aiResult = await processAiShoppingAssistantMessage({
           customerPhone: msg.fromPhone,
@@ -435,8 +435,8 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
       }
     }
 
-    // Automated customer bot reply if message is NOT from the store admin
-    if (!isAdminSender && !isOutboundFromPhone && botResult && botResult.shouldSend && botResult.replyText) {
+    // Automated customer bot reply
+    if (!isOutboundFromPhone && botResult && botResult.shouldSend && botResult.replyText) {
       // 1. Strict One-Message-One-Reply Check
       if (isMessageAlreadyReplied(msg.id)) {
         console.log(`[WhatsApp Webhook] Idempotency: Auto-reply already sent for message ${msg.id}. Skipping duplicate reply.`);

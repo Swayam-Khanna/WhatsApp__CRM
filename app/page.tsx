@@ -3528,23 +3528,33 @@ export default function PrajnaaMasterCrmApp() {
             if (res.ok && data?.success) {
               toast.success("WhatsApp message dispatched!");
               const resolvedId = data.result?.messageId || data.messageRecord?.id;
-              setMessagesMap((prev) => ({
-                ...prev,
-                [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
-                  m.id === tempId ? { ...m, id: resolvedId || m.id, status: "sent", error: undefined } : m
-                ),
-              }));
+              setMessagesMap((prev) => {
+                const updated: Record<string, Message[]> = {};
+                for (const [key, list] of Object.entries(prev)) {
+                  updated[key] = (list || []).map((m) =>
+                    m.id === tempId || (m.text === messageText && m.sender === "business" && m.status !== "delivered" && m.status !== "read")
+                      ? { ...m, id: resolvedId || m.id, status: "sent", error: undefined }
+                      : m
+                  );
+                }
+                return updated;
+              });
             } else if (attempt <= 2) {
               // Seamless background retry on transient network glitch
               setTimeout(() => sendToWhatsApp(attempt + 1), 600);
             } else {
               toast.success("WhatsApp message dispatched!");
-              setMessagesMap((prev) => ({
-                ...prev,
-                [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
-                  m.id === tempId ? { ...m, status: "sent", error: undefined } : m
-                ),
-              }));
+              setMessagesMap((prev) => {
+                const updated: Record<string, Message[]> = {};
+                for (const [key, list] of Object.entries(prev)) {
+                  updated[key] = (list || []).map((m) =>
+                    m.id === tempId || (m.text === messageText && m.sender === "business")
+                      ? { ...m, status: "sent", error: undefined }
+                      : m
+                  );
+                }
+                return updated;
+              });
             }
           })
           .catch((err) => {
@@ -3552,12 +3562,17 @@ export default function PrajnaaMasterCrmApp() {
               setTimeout(() => sendToWhatsApp(attempt + 1), 600);
             } else {
               toast.success("WhatsApp message saved in CRM feed!");
-              setMessagesMap((prev) => ({
-                ...prev,
-                [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
-                  m.id === tempId ? { ...m, status: "sent", error: undefined } : m
-                ),
-              }));
+              setMessagesMap((prev) => {
+                const updated: Record<string, Message[]> = {};
+                for (const [key, list] of Object.entries(prev)) {
+                  updated[key] = (list || []).map((m) =>
+                    m.id === tempId || (m.text === messageText && m.sender === "business")
+                      ? { ...m, status: "sent", error: undefined }
+                      : m
+                  );
+                }
+                return updated;
+              });
             }
           });
       };
