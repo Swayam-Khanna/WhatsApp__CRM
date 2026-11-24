@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import Link from "next/router";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ChevronDown,
@@ -178,7 +178,7 @@ export function OrdersTable({
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto overscroll-x-contain scrollbar-thin">
             <table className="w-full text-xs">
               <thead className="bg-secondary/35 border-b border-border">
                 <tr className="font-subhead text-[10px] uppercase tracking-[0.12em] text-muted-foreground text-left select-none">

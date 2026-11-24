@@ -1764,7 +1764,7 @@ function AdminProducts() {
               )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto overscroll-x-contain scrollbar-thin">
               <table className="w-full text-sm text-left border-collapse min-w-[980px]">
                 <thead className="bg-secondary/40 border-b border-border">
                   <tr className="font-subhead text-[11px] uppercase tracking-[0.12em] text-muted-foreground">

@@ -92,17 +92,33 @@ export function DashboardShell({
     }));
   };
 
+  // Lock body scroll on mobile when sidebar is open
+  useEffect(() => {
+    if (open) {
+      document.body.style.overflow = "hidden";
+    } else {
+      document.body.style.overflow = "";
+    }
+    return () => {
+      document.body.style.overflow = "";
+    };
+  }, [open]);
+
   return (
     <div className="flex min-h-dvh bg-secondary/30">
       {/* Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-72 flex flex-col transform border-r border-border bg-background transition-transform md:static md:translate-x-0 overflow-y-auto ${
-          open ? "translate-x-0" : "-translate-x-full"
+        className={`fixed inset-y-0 left-0 z-40 w-72 flex flex-col transform border-r border-border bg-background transition-transform duration-200 md:static md:translate-x-0 overflow-y-auto ${
+          open ? "translate-x-0 shadow-2xl" : "-translate-x-full"
         }`}
       >
         <div className="flex h-16 items-center justify-between border-b border-border px-5">
           <Logo />
-          <button onClick={() => setOpen(false)} className="md:hidden" aria-label="Close menu">
+          <button
+            onClick={() => setOpen(false)}
+            className="md:hidden p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition cursor-pointer"
+            aria-label="Close menu"
+          >
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -304,8 +320,12 @@ export function DashboardShell({
 
       {/* Main */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-border bg-background/85 px-5 backdrop-blur md:px-8">
-          <button onClick={() => setOpen(true)} className="md:hidden" aria-label="Open menu">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-border bg-background/85 px-4 sm:px-6 backdrop-blur md:px-8">
+          <button
+            onClick={() => setOpen(true)}
+            className="md:hidden p-2 -ml-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition cursor-pointer"
+            aria-label="Open menu"
+          >
             <Menu className="h-5 w-5" />
           </button>
           <h1 className="font-display text-base font-medium hidden sm:block">{subtitle}</h1>
@@ -316,13 +336,14 @@ export function DashboardShell({
             <SyncStatusIndicator />
           </div>
         </header>
-        <main className="flex-1 p-5 md:p-8">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 md:p-8 min-w-0">{children}</main>
       </div>
 
       {open && (
         <div
-          className="fixed inset-0 z-30 bg-foreground/30 md:hidden"
+          className="fixed inset-0 z-30 bg-foreground/30 backdrop-blur-xs md:hidden animate-in fade-in duration-200"
           onClick={() => setOpen(false)}
+          aria-hidden="true"
         />
       )}
     </div>

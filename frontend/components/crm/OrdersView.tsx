@@ -190,7 +190,7 @@ export default function OrdersView({
 
       {/* Orders Table */}
       <div className="bg-white rounded-2xl border border-neutral-200/80 shadow-2xs overflow-hidden">
-        <div className="overflow-x-auto w-full">
+        <div className="overflow-x-auto w-full overscroll-x-contain scrollbar-thin">
           <table className="w-full min-w-[960px] text-left text-xs">
             <thead className="bg-neutral-50 text-neutral-500 border-b border-neutral-200/80 text-[11px] uppercase tracking-wider font-semibold">
               <tr>

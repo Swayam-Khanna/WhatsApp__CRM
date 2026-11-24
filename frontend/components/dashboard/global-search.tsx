@@ -23,6 +23,23 @@ export function GlobalSearch() {
     products: [],
   });
   const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Keyboard shortcut: Cmd+K / Ctrl+K to focus search, Esc to close
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      } else if (e.key === "Escape") {
+        setOpen(false);
+        inputRef.current?.blur();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -111,6 +128,7 @@ export function GlobalSearch() {
       <div className="relative flex items-center">
         <Search className="absolute left-3.5 h-4 w-4 text-muted-foreground pointer-events-none" />
         <input
+          ref={inputRef}
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -156,7 +174,7 @@ export function GlobalSearch() {
                   {results.orders.map((o) => (
                     <button
                       key={o.id}
-                      onClick={() => handleSelect(`/admin/orders`)}
+                      onClick={() => handleSelect(`/admin/orders/${o.id}`)}
                       className="w-full text-left px-3 py-2 hover:bg-secondary/40 rounded-xl transition flex items-center justify-between text-xs cursor-pointer"
                     >
                       <div>

@@ -1389,8 +1389,10 @@ export default function PrajnaaMasterCrmApp() {
   };
   const [globalSearch, setGlobalSearch] = useState<string>("");
   const [isSearchDropdownOpen, setIsSearchDropdownOpen] = useState<boolean>(false);
+  const [showMobileSearch, setShowMobileSearch] = useState<boolean>(false);
   const globalSearchRef = useRef<HTMLDivElement>(null);
   const globalSearchInputRef = useRef<HTMLInputElement>(null);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
   // State: Create Order Form
   const [newOrderCustomerName, setNewOrderCustomerName] = useState<string>("");
@@ -5862,7 +5864,24 @@ export default function PrajnaaMasterCrmApp() {
       }
       if (e.key === "Escape") {
         setIsSearchDropdownOpen(false);
+        setShowMobileSearch(false);
         setShowNotificationMenu(false);
+        setShowThemeMenu(false);
+        setSelectedLightboxMedia(null);
+        setShowSimulateCustomerMenu(false);
+        setShowAddOrderModal(false);
+        setShowInvoiceModal(false);
+        setShowEditCustomerModal(false);
+        setShowStatusModal(false);
+        setShowTrackingModal(false);
+        setShowEditStockModal(false);
+        setShowManageProductModal(false);
+        setShowConvertLeadModal(false);
+        setShowAddTeamModal(false);
+        setShowCredentialsModal(false);
+        setShowRevokeModal(false);
+        setShowDeleteContactModal(false);
+        setMobileMenuOpen(false);
         globalSearchInputRef.current?.blur();
       }
     };
@@ -6344,6 +6363,22 @@ export default function PrajnaaMasterCrmApp() {
                 className="h-7 w-auto object-contain"
               />
             </div>
+            <button
+              onClick={() => {
+                setShowMobileSearch((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setTimeout(() => mobileSearchInputRef.current?.focus(), 80);
+                  }
+                  return next;
+                });
+              }}
+              className="sm:hidden p-2 rounded-xl text-neutral-600 hover:bg-neutral-100 transition cursor-pointer"
+              title="Search orders, customers, products"
+              aria-label="Toggle mobile search"
+            >
+              <Search className="h-4 w-4" />
+            </button>
             <div ref={globalSearchRef} className="relative hidden sm:block w-[240px] md:w-[340px] lg:w-[400px]">
               <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400 pointer-events-none" />
               <input
@@ -7102,6 +7137,136 @@ export default function PrajnaaMasterCrmApp() {
             </div>
           </div>
         </header>
+
+        {/* MOBILE SEARCH BAR EXPANSION (When toggled on mobile) */}
+        {showMobileSearch && (
+          <div className="sm:hidden px-3 py-2 bg-white border-b border-neutral-200 z-30 shadow-xs relative">
+            <div className="relative flex items-center">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400 pointer-events-none" />
+              <input
+                ref={mobileSearchInputRef}
+                type="text"
+                value={globalSearch}
+                onChange={(e) => {
+                  setGlobalSearch(e.target.value);
+                  setIsSearchDropdownOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && globalSearch.trim()) {
+                    if (globalSearchResults.orders.length > 0) {
+                      setSelectedOrderForView(globalSearchResults.orders[0] as Order);
+                      setActiveNav("order_details");
+                      setIsSearchDropdownOpen(false);
+                      setShowMobileSearch(false);
+                      setGlobalSearch("");
+                    } else if (globalSearchResults.customers.length > 0) {
+                      setSelectedCustomerId(globalSearchResults.customers[0].id);
+                      setMobileChatView("chat");
+                      setActiveNav("inbox");
+                      setIsSearchDropdownOpen(false);
+                      setShowMobileSearch(false);
+                      setGlobalSearch("");
+                    } else if (globalSearchResults.products.length > 0) {
+                      setProductSearch(globalSearchResults.products[0].name);
+                      setActiveNav("products");
+                      setIsSearchDropdownOpen(false);
+                      setShowMobileSearch(false);
+                      setGlobalSearch("");
+                    }
+                  }
+                }}
+                placeholder="Search customers, orders, products..."
+                className="w-full pl-8 pr-8 py-2 rounded-xl bg-neutral-100 border border-neutral-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:bg-white text-neutral-900"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMobileSearch(false);
+                  setIsSearchDropdownOpen(false);
+                  setGlobalSearch("");
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                title="Close search"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            {/* Live dropdown results for mobile */}
+            {isSearchDropdownOpen && globalSearch.trim() && (
+              <div className="absolute left-3 right-3 top-full mt-1 bg-white rounded-2xl shadow-2xl border border-neutral-200 z-50 overflow-hidden divide-y divide-neutral-100 max-h-[380px] flex flex-col">
+                <div className="px-3 py-2 bg-neutral-50 flex items-center justify-between text-[11px] font-medium text-neutral-500">
+                  <span>
+                    {globalSearchResults.totalCount > 0
+                      ? `${globalSearchResults.totalCount} matches for "${globalSearch}"`
+                      : `No matches for "${globalSearch}"`}
+                  </span>
+                  <button
+                    onClick={() => setIsSearchDropdownOpen(false)}
+                    className="text-[10px] text-neutral-400 underline"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="overflow-y-auto p-2 space-y-2">
+                  {globalSearchResults.orders.slice(0, 3).map((ord) => (
+                    <button
+                      key={`mob_${ord.id || ord.orderNumber}`}
+                      onClick={() => {
+                        setSelectedOrderForView(ord as Order);
+                        setActiveNav("order_details");
+                        setIsSearchDropdownOpen(false);
+                        setShowMobileSearch(false);
+                        setGlobalSearch("");
+                      }}
+                      className="w-full text-left p-2 rounded-xl hover:bg-amber-50/70 transition flex items-center justify-between text-xs cursor-pointer"
+                    >
+                      <div>
+                        <span className="font-mono font-bold text-amber-800">{ord.orderNumber}</span>
+                        <p className="text-[11px] text-neutral-600 truncate">{ord.customerName}</p>
+                      </div>
+                      <span className="font-mono font-bold text-neutral-900">₹{ord.amount}</span>
+                    </button>
+                  ))}
+                  {globalSearchResults.customers.slice(0, 3).map((c) => (
+                    <button
+                      key={`mob_cust_${c.id}`}
+                      onClick={() => {
+                        setSelectedCustomerId(c.id);
+                        setMobileChatView("chat");
+                        setActiveNav("inbox");
+                        setIsSearchDropdownOpen(false);
+                        setShowMobileSearch(false);
+                        setGlobalSearch("");
+                      }}
+                      className="w-full text-left p-2 rounded-xl hover:bg-neutral-100 transition flex items-center justify-between text-xs cursor-pointer"
+                    >
+                      <div>
+                        <span className="font-semibold text-neutral-900">{c.name}</span>
+                        <p className="text-[10px] text-neutral-400 font-mono">{c.phone}</p>
+                      </div>
+                    </button>
+                  ))}
+                  {globalSearchResults.products.slice(0, 3).map((p) => (
+                    <button
+                      key={`mob_prod_${p.id}`}
+                      onClick={() => {
+                        setProductSearch(p.name);
+                        setActiveNav("products");
+                        setIsSearchDropdownOpen(false);
+                        setShowMobileSearch(false);
+                        setGlobalSearch("");
+                      }}
+                      className="w-full text-left p-2 rounded-xl hover:bg-emerald-50/70 transition flex items-center justify-between text-xs cursor-pointer"
+                    >
+                      <span className="font-medium text-neutral-900 truncate">{p.name}</span>
+                      <span className="font-mono font-bold text-emerald-800 text-[11px]">₹{p.price}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ========================================================= */}
         {/* 3. SCREEN DISPATCHER (Filtered by Active Tab)              */}
