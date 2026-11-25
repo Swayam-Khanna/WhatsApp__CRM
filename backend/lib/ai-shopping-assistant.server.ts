@@ -629,6 +629,106 @@ export function searchCatalogue(
   return results.sort((a, b) => b.confidence - a.confidence);
 }
 
+/**
+ * Formats a comprehensive, authentic Himalayan catalogue summary with live pricing and store link.
+ */
+export function formatStoreCatalogueResponse(
+  catalogue: AuthoritativeProduct[],
+  reqHost?: string
+): string {
+  const storeUrl = "https://market.prajnaa.in/catalogue";
+
+  if (!catalogue || catalogue.length === 0) {
+    return [
+      "🌿 *Prajnaa Market — 100% Shuddh Himalayan Produce* 🌿",
+      "Hamare sabhi utpaad certified Himalayan organic farms aur traditional pahadi kisanon se aate hain:\n",
+      "🍯 *Pure Himalayan Honey*",
+      "• *Flora Raw Honey*: 500g Jar – ₹450 | 250g Jar – ₹250",
+      "• *Wild Forest Raw Honey*: 500g Jar – ₹550 | 250g Jar – ₹310\n",
+      "🌿 *Organic Haldi & Spices*",
+      "• *Stone-Ground Lakadong Haldi* (High Curcumin): 250g Jar – ₹240",
+      "• *Himalayan Pink Mineral Rock Salt*: 1kg Family Pack – ₹320 | 500g – ₹180\n",
+      "🥜 *Pahadi Dry Fruits & Nuts*",
+      "• *Kashmir Mamra Almonds*: 250g Pack – ₹550 | 500g – ₹1,050",
+      "• *Snow White Walnut Kernels*: 250g Pack – ₹480 | 500g – ₹920\n",
+      "🧈 *Pure Dairy & Wellness*",
+      "• *Pure A2 Badri Cow Desi Ghee* (Bilona Method): 500ml – ₹950",
+      "• *Pure Himalayan Shilajit Resin*: 20g Glass Jar – ₹950\n",
+      "📦 *Delivery & Offers:*",
+      "• Orders ₹999+ par *FREE Delivery* poore Bharat mein!",
+      "• Cash on Delivery (COD) poore Bharat mein available.",
+      `• Poora online catalogue yahan dekhein: ${storeUrl}\n`,
+      "Aapko inme se kaunsa utpaad order karna hai ji? Main turant book kar deta hoon. 🙏",
+    ].join("\n");
+  }
+
+  // Group into categories
+  const categories: Record<string, string[]> = {
+    "🍯 Pure Himalayan Honey": [],
+    "🌿 Organic Haldi & Spices": [],
+    "🥜 Pahadi Dry Fruits & Nuts": [],
+    "🧈 Bilona Desi Ghee & Dairy": [],
+    "🏔️ Shilajit & Mountain Wellness": [],
+    "🌾 Pahadi Rock Salt & Produce": [],
+  };
+
+  catalogue.forEach((p) => {
+    const nl = p.name.toLowerCase();
+    const primaryVariant = p.variants?.length
+      ? ` (${p.variants.map((v) => `${v.name} – ₹${v.price}`).join(" | ")})`
+      : ` – ₹${p.price}`;
+    const line = `• *${p.name}*${primaryVariant}`;
+
+    if (nl.includes("honey") || nl.includes("shahad") || nl.includes("shehad")) {
+      categories["🍯 Pure Himalayan Honey"].push(line);
+    } else if (nl.includes("haldi") || nl.includes("turmeric") || nl.includes("masala")) {
+      categories["🌿 Organic Haldi & Spices"].push(line);
+    } else if (
+      nl.includes("almond") ||
+      nl.includes("badam") ||
+      nl.includes("walnut") ||
+      nl.includes("akhrot") ||
+      nl.includes("apricot")
+    ) {
+      categories["🥜 Pahadi Dry Fruits & Nuts"].push(line);
+    } else if (nl.includes("ghee")) {
+      categories["🧈 Bilona Desi Ghee & Dairy"].push(line);
+    } else if (nl.includes("shilajit") || nl.includes("resin")) {
+      categories["🏔️ Shilajit & Mountain Wellness"].push(line);
+    } else if (
+      nl.includes("namak") ||
+      nl.includes("salt") ||
+      nl.includes("rice") ||
+      nl.includes("chawal") ||
+      nl.includes("rajma") ||
+      nl.includes("oil")
+    ) {
+      categories["🌾 Pahadi Rock Salt & Produce"].push(line);
+    }
+  });
+
+  const parts: string[] = [
+    "🌿 *Prajnaa Market — 100% Shuddh Himalayan Produce* 🌿",
+    "Hamare sabhi utpaad certified chemical-free, traditional bilona/stone-ground aur fresh mountain harvest se aate hain:\n",
+  ];
+
+  for (const [catName, items] of Object.entries(categories)) {
+    if (items.length > 0) {
+      parts.push(`*${catName}*`);
+      parts.push(items.slice(0, 3).join("\n"));
+      parts.push("");
+    }
+  }
+
+  parts.push("📦 *Offers & Delivery:*");
+  parts.push("• Orders ₹999+ par delivery bilkul *FREE*!");
+  parts.push("• Cash on Delivery (COD) poore Bharat mein uplabdh hai.");
+  parts.push(`• Poora online catalogue yahan dekhein: ${storeUrl}\n`);
+  parts.push("Aapko inme se kaunsa utpaad order karna hai ji? Main turant book kar deta hoon. 🙏");
+
+  return parts.join("\n");
+}
+
 // ============================================================================
 // QUANTITY OPERATION PARSER (Distinguishes SET vs ADD vs REMOVE)
 // ============================================================================
@@ -689,6 +789,23 @@ export function extractQuantityAndPackaging(text: string): ExtractedQuantity {
 export function parseQuantityOperation(text: string): ParsedQuantityOperation {
   const clean = normalizeInputText(text);
 
+  // If text is a general enquiry, catalogue browsing, or cancellation, NEVER treat as quantity
+  if (
+    /\b(?:catalogue|catalog|jankari|batao|bata\s+do|dikha\s+do|dikhao|kya\s+kya\s+hai|list|menu|details|all\s+products|sabhi\s+products)\b/i.test(
+      clean
+    ) ||
+    /\b(?:kuch\s+nahi|nahi\s+chahiye|cancel|rehne\s+do|nahi\s+lena|kuch\s+nahi\s+order\s+karna|bye|alvida|hello|hi)\b/i.test(
+      clean
+    )
+  ) {
+    return {
+      operationType: "NEW_ADDITION",
+      unitCount: 1,
+      hasExplicitQuantity: false,
+      rawExpression: text,
+    };
+  }
+
   // Check Remove Product
   if (/\b(?:hata do|hatao|remove|cancel kar do|mat dalo|ye nahi chahiye|delete kar do)\b/i.test(clean)) {
     return {
@@ -699,22 +816,32 @@ export function parseQuantityOperation(text: string): ParsedQuantityOperation {
     };
   }
 
+  // Strip Hindi verb phrases ending with "do" (meaning "give" / "do") so "do" is never misread as number 2:
+  // e.g. "jankari do", "bata do", "dikha do", "kar do", "bhej do", "de do", "hata do", "cancel do", "rakh do"
+  const cleanWithoutVerbs = clean.replace(
+    /\b(?:jankari|bata|batao|dikha|dikhao|kar|karo|bhej|bhejo|de|hata|hatao|cancel|rakh|samjha|phone|address|link|number|pata|details)\s+do\b/gi,
+    " "
+  );
+
+  // Strip 6-digit Indian PIN codes (e.g. 174308, 248001) so they are NEVER captured as packet quantity:
+  const cleanWithoutPincode = cleanWithoutVerbs.replace(/\b[1-9][0-9]{5}\b/g, " ");
+
   // Check Set Quantity (Explicit correction / override to a specific number)
   // e.g. "Nahi bs ek packet", "ek hi kar do", "1 kar do", "do kar do", "2 packet kar do", "sirf ek"
   const isSetQuantityMatch =
-    /\b(?:nahi\s+(?:bs|bas)?\s*(?:ek|1|do|2|teen|3)\s*packet|bs\s+(?:ek|1|do|2|teen|3)\s*packet|ek\s+hi|1\s+hi|sirf\s+ek|sirf\s+1|single\s+packet|(?:ek|1|do|2|teen|3)\s+(?:packet\s+)?kar\s+do|bs\s+ek|bs\s+1)\b/i.test(clean) ||
-    (/^(?:nahi|nahi\s+ji)\b/i.test(clean) && /\b(?:ek|1|do|2|teen|3)\s*packet/i.test(clean));
+    /\b(?:nahi\s+(?:bs|bas)?\s*(?:ek|1|do|2|teen|3)\s*packet|bs\s+(?:ek|1|do|2|teen|3)\s*packet|ek\s+hi|1\s+hi|sirf\s+ek|sirf\s+1|single\s+packet|(?:ek|1|do|2|teen|3)\s+(?:packet\s+)?kar\s+do|bs\s+ek|bs\s+1)\b/i.test(cleanWithoutPincode) ||
+    (/^(?:nahi|nahi\s+ji)\b/i.test(cleanWithoutPincode) && /\b(?:ek|1|do|2|teen|3)\s*packet/i.test(cleanWithoutPincode));
 
   // Check Add Quantity (Increasing existing count: "ek aur", "2 aur", "do aur add karo")
   const isAddQuantityMatch =
-    /\b(?:ek\s+aur|1\s+aur|do\s+aur|2\s+aur|teen\s+aur|3\s+aur|aur\s+add\s+karo|aur\s+chahiye|ek\s+aur\s+de\s+do)\b/i.test(clean);
+    /\b(?:ek\s+aur|1\s+aur|do\s+aur|2\s+aur|teen\s+aur|3\s+aur|aur\s+add\s+karo|aur\s+chahiye|ek\s+aur\s+de\s+do)\b/i.test(cleanWithoutPincode);
 
   let requestedPackageSize: string | undefined;
   let unitCount = 1;
   let hasExplicitQuantity = false;
 
   // 1. Detect package size e.g. 250g, 500g, 1kg, 20g, 50g, 100ml, 500ml, 1l, 1 litre
-  const sizeMatch = clean.match(/\b(\d+(?:\.\d+)?)\s*(kg|kilo|g|gm|gram|grams|ml|l|litre|litres|liter)\b/i);
+  const sizeMatch = cleanWithoutPincode.match(/\b(\d+(?:\.\d+)?)\s*(kg|kilo|g|gm|gram|grams|ml|l|litre|litres|liter)\b/i);
   if (sizeMatch) {
     let num = sizeMatch[1];
     let unit = sizeMatch[2].toLowerCase();
@@ -724,24 +851,34 @@ export function parseQuantityOperation(text: string): ParsedQuantityOperation {
     hasExplicitQuantity = true;
 
     // Check count prefix/suffix with package size in the text excluding the package size itself
-    const cleanWithoutSize = clean.replace(sizeMatch[0], " ").trim();
-    const countMatch = cleanWithoutSize.match(/\b(\d+|ek|do|teen|chaar|paanch|one|two|three|four|five)\s*(?:packet|pack|bottle|jar|dabba|dhabbe)?\b/i);
+    const cleanWithoutSize = cleanWithoutPincode.replace(sizeMatch[0], " ").trim();
+    const countMatch = cleanWithoutSize.match(/\b(\d+|ek|do|teen|chaar|paanch|one|two|three|four|five)\s*(?:packet|pack|bottle|jar|dabba|dhabbe|piece|pieces)?\b/i);
     if (countMatch && countMatch[1]) {
-      const val = NUMBER_WORDS[countMatch[1]] || parseInt(countMatch[1], 10);
-      if (val && !isNaN(val)) {
-        unitCount = val;
+      const token = countMatch[1].toLowerCase();
+      // Only treat "do" as 2 if accompanied by a unit or explicit quantifier
+      const isValidDo = token !== "do" || /\b(?:do\s*(?:packet|pack|bottle|jar|dabba|piece|kilo|kg)|(?:bs|sirf|mujhe)\s+do)\b/i.test(cleanWithoutSize) || cleanWithoutSize.trim() === "do";
+      if (isValidDo) {
+        const val = NUMBER_WORDS[token] || parseInt(token, 10);
+        if (val && !isNaN(val) && val <= 50) {
+          unitCount = val;
+        }
       }
     } else {
       unitCount = 1;
     }
   } else {
     // 2. Simple count e.g. "2 packet", "ek packet", "2"
-    const simpleMatch = clean.match(/\b(\d+|ek|do|teen|chaar|paanch|one|two|three|four|five)\s*(?:packet|pack|bottle|jar|dabba|dhabbe)?\b/i);
+    const simpleMatch = cleanWithoutPincode.match(/\b(\d+|ek|do|teen|chaar|paanch|one|two|three|four|five)\s*(?:packet|pack|bottle|jar|dabba|dhabbe|piece|pieces)?\b/i);
     if (simpleMatch && simpleMatch[1]) {
-      const val = NUMBER_WORDS[simpleMatch[1]] || parseInt(simpleMatch[1], 10);
-      if (val && !isNaN(val)) {
-        unitCount = val;
-        hasExplicitQuantity = true;
+      const token = simpleMatch[1].toLowerCase();
+      const isValidDo = token !== "do" || /\b(?:do\s*(?:packet|pack|bottle|jar|dabba|piece|kilo|kg)|(?:bs|sirf|mujhe)\s+do)\b/i.test(cleanWithoutPincode) || cleanWithoutPincode.trim() === "do";
+      if (isValidDo) {
+        const val = NUMBER_WORDS[token] || parseInt(token, 10);
+        // Realistic retail quantity guard: Maximum 50 packets per item.
+        if (val && !isNaN(val) && val <= 50) {
+          unitCount = val;
+          hasExplicitQuantity = true;
+        }
       }
     }
   }
@@ -787,6 +924,8 @@ export interface DetectedQuestions {
   isHumanHandoffRequest: boolean;
   isAddressProvided: boolean;
   isGreeting: boolean;
+  isFarewell: boolean;
+  isCatalogueRequest: boolean;
   isProductRecommendationRequest: boolean;
 }
 
@@ -794,6 +933,16 @@ export function detectAllQuestionsInMessage(text: string, session: WhatsAppShopp
   const q = normalizeInputText(text);
 
   const isGreeting = /^(?:hi|hello|hey|namaste|pranam|ram ram|radhe radhe)$/i.test(text.trim());
+
+  const isFarewell =
+    /^(?:bye|goodbye|alvida|good night|shubh ratri|bye bye|see you|thanks bye|dhanyawad bye)$/i.test(
+      text.trim()
+    ) || /\b(?:bye bye|alvida|good night)\b/i.test(q);
+
+  const isCatalogueRequest =
+    /\b(?:catalogue|catalog|catlog|menu|all products|sabhi products|sab product|products ki jankari|products list|list dikhao|kya kya hai|kya kya milta hai|store link|product list|bhejo catalogue|dikhao catalogue|dikha do catalogue)\b/i.test(
+      q
+    ) || /^(?:catalogue|catalog|catlog|menu)$/i.test(q.trim());
 
   const isPriceEnquiry =
     /\b(?:price|daam|rate|kitne ka|kitna rate|kitne rupaye|rupaye|cost|how much|price kya hai)\b/i.test(q);
@@ -835,7 +984,9 @@ export function detectAllQuestionsInMessage(text: string, session: WhatsAppShopp
     /\b(?:payment ho gayi|paid|payment done|paise bhej diye|screenshot bhej diya)\b/i.test(q);
 
   const isOrderCancellationRequest =
-    /\b(?:cancel|hata do|nahi chahiye|order cancel|band kar do|rehne do)\b/i.test(q);
+    /\b(?:cancel|hata do|nahi chahiye|order cancel|band kar do|rehne do|kuch nahi order karna|kuch nahi chahiye|nahi lena|kuch nahi lena|kuch nhi chahiye|kuch nhi lena|order nahi karna)\b/i.test(
+      q
+    ) || /^(?:cancel|nahi chahiye|kuch nahi|rehne do)$/i.test(q.trim());
 
   const isHumanHandoffRequest =
     /\b(?:insaan se baat|human agent|customer care|agent|representative|call karo|phone pe baat|manager)\b/i.test(q) ||
@@ -843,22 +994,24 @@ export function detectAllQuestionsInMessage(text: string, session: WhatsAppShopp
 
   const isAddressProvided =
     /\b(?:[1-9][0-9]{5})\b/.test(q) || // 6-digit Indian PIN code
-    /\b(?:house|flat|road|street|nagar|colony|gali|sector|mohalla|post|dist|district|near)\b/i.test(q);
+    (/\b(?:house|flat|road|street|nagar|colony|gali|sector|mohalla|post|dist|district|near|vill|village)\b/i.test(q) && q.trim().length >= 15);
 
   // Direct affirmation/confirmation
   const isDirectYes =
     /\b(?:haan|ha|yes|yup|confirm|theek hai|kar do|bhejo|pack karo|order place kar dijiye|place order|order confirm kar dijiye|confirm kar do)\b/i.test(q.trim()) &&
-    !/\b(?:nahi|no|mat|cancel|rehne do)\b/i.test(q.trim());
+    !/\b(?:nahi|no|mat|cancel|rehne do|kuch nahi)\b/i.test(q.trim());
 
   const isOrderConfirmationResponse =
     (session.stage === "awaiting_confirmation" && isDirectYes) ||
     (session.pendingCart.length > 0 && /\b(?:order confirm kar dijiye|order place kar dijiye|haan confirm kar do|order confirm kar do)\b/i.test(q));
 
   const isOrderRejectionResponse =
-    session.stage === "awaiting_confirmation" && /^(?:nahi|na|no|nope|cancel|mat karo|abhi nahi|ruk jao)$/i.test(q.trim());
+    (session.stage === "awaiting_confirmation" &&
+      /\b(?:nahi|na|no|nope|cancel|mat karo|abhi nahi|ruk jao|kuch nahi order karna|kuch nahi chahiye|nahi lena|rehne do)\b/i.test(q.trim())) ||
+    isOrderCancellationRequest;
 
   const isAddProductOrOrderRequest =
-    /\b(?:chahiye|order karna|lena hai|khareedna|add kar|bhejo|pack chahiye|packet de do|bottle de do|bhej dijiye)\b/i.test(q) ||
+    /\b(?:chahiye|order karna|lena hai|khareedna|add kar|pack chahiye|packet de do|bottle de do|bhej dijiye)\b/i.test(q) ||
     /^\d+\s*(?:packet|pack|bottle|jar|kg|g|gm)/i.test(q);
 
   const isProductRecommendationRequest =
@@ -885,6 +1038,8 @@ export function detectAllQuestionsInMessage(text: string, session: WhatsAppShopp
     isHumanHandoffRequest,
     isAddressProvided,
     isGreeting,
+    isFarewell,
+    isCatalogueRequest,
     isProductRecommendationRequest,
   };
 }
@@ -1120,22 +1275,94 @@ export async function processAiShoppingAssistantMessage(
     };
   }
 
+  // 3.5. Friendly Farewell Handling ("Bye", "Alvida", "Good night")
+  if (detected.isFarewell) {
+    session.stage = "idle";
+    updateShoppingSession(cleanPhone, session);
+    const byeReply =
+      detectedLang === "en"
+        ? "Thank you for connecting with Prajnaa Market! Have a wonderful day ahead. Namaste! 🙏🌿"
+        : "Dhanyawaad Prajnaa se judne ke liye! Aapka din shubh ho. Jab bhi shuddh pahadi utpaadon ki zaroorat ho, hum yahin hain. Namaste ji! 🙏🌿";
+    return {
+      replyText: byeReply,
+      shouldSend: true,
+      stage: "idle",
+      cartCount: session.pendingCart.length,
+      orderCreated: false,
+      handoffActive: false,
+      detectedLanguage: detectedLang,
+    };
+  }
+
+  // 3.6. Explicit Order Cancellation / "Kuch nahi order karna" / Clear Cart
+  if (
+    detected.isOrderCancellationRequest ||
+    /\b(?:kuch\s+nahi\s+order\s+karna|kuch\s+nahi\s+chahiye|nahi\s+chahiye|nahi\s+lena|cancel\s+kar\s+do|cancel|rehne\s+do|order\s+nahi\s+karna)\b/i.test(
+      rawText
+    )
+  ) {
+    session.pendingCart = [];
+    session.deliveryAddress = undefined;
+    session.awaitingConfirmationOrderTotal = undefined;
+    session.stage = "idle";
+    session.lastDiscussedProduct = undefined;
+    updateShoppingSession(cleanPhone, session);
+
+    const cancelReply =
+      detectedLang === "en"
+        ? "No problem at all! Your cart has been cleared and no order has been placed. Whenever you need anything pure from the Himalayas, we are always here for you. Have a wonderful day! 🌿"
+        : "Theek hai ji, koi baat nahi! Cart clear kar di gayi hai aur koi order book nahi kiya gaya hai. Jab bhi aapko pure Himalayan utpaadon ki zaroorat ho, aap humein yaad kar sakte hain. Aapka din shubh ho! 🌿";
+
+    return {
+      replyText: cancelReply,
+      shouldSend: true,
+      stage: "idle",
+      cartCount: 0,
+      orderCreated: false,
+      handoffActive: false,
+      detectedLanguage: detectedLang,
+    };
+  }
+
   // 4. Fetch Live Authoritative Catalogue
   const catalogue = await getAuthoritativeCrmProducts(params.reqHost);
 
+  // 4.5. Catalogue & All Products Request ("Catalogue dikhao", "Sabhi products ki jankari do", "Menu")
+  if (detected.isCatalogueRequest) {
+    session.stage = "cart_building";
+    session.lastDiscussedProduct = undefined;
+    updateShoppingSession(cleanPhone, session);
+    const catalogueReply = formatStoreCatalogueResponse(catalogue, params.reqHost);
+    return {
+      replyText: catalogueReply,
+      shouldSend: true,
+      stage: session.stage,
+      cartCount: session.pendingCart.length,
+      orderCreated: false,
+      handoffActive: false,
+      detectedLanguage: detectedLang,
+    };
+  }
+
   // 5. Product Identification (Fuzzy, Synonyms & Dynamic)
-  const matchedProducts = searchCatalogue(rawText, catalogue);
+  const isGeneralInquiry =
+    detected.isCatalogueRequest ||
+    detected.isGreeting ||
+    detected.isFarewell ||
+    detected.isOrderCancellationRequest;
+
+  const matchedProducts = isGeneralInquiry ? [] : searchCatalogue(rawText, catalogue);
   const primaryMatch = matchedProducts[0];
 
   let effectiveProduct: AuthoritativeProduct | undefined = primaryMatch?.product;
   let effectiveVariant: ProductVariant | undefined = primaryMatch?.matchedVariant;
 
-  // Resolve Anaphora / Discussion History if not explicitly named in current message
-  if (!effectiveProduct && session.lastDiscussedProduct) {
+  // Resolve Anaphora / Discussion History if not explicitly named in current message and not a generic query
+  if (!effectiveProduct && session.lastDiscussedProduct && !isGeneralInquiry) {
     effectiveProduct = catalogue.find((p) => p.id === session.lastDiscussedProduct!.id);
-    effectiveVariant = effectiveProduct?.variants?.find(
-      (v) => v.name === session.lastDiscussedProduct!.variants?.[0]?.name
-    ) || effectiveProduct?.variants?.[0];
+    effectiveVariant =
+      effectiveProduct?.variants?.find((v) => v.name === session.lastDiscussedProduct!.variants?.[0]?.name) ||
+      effectiveProduct?.variants?.[0];
   }
 
   if (effectiveProduct) {
@@ -1252,17 +1479,21 @@ export async function processAiShoppingAssistantMessage(
   }
 
   if (detected.isOrderRejectionResponse) {
-    session.stage = "cart_building";
+    session.pendingCart = [];
+    session.deliveryAddress = undefined;
+    session.awaitingConfirmationOrderTotal = undefined;
+    session.stage = "idle";
+    session.lastDiscussedProduct = undefined;
     const cancelPrompt =
       detectedLang === "en"
-        ? "Koi baat nahi ji! Order confirm nahi kiya gaya hai. Aap koi product change karna chahte hain ya kuch aur add karna chahenge?"
-        : "Koi baat nahi ji! Order abhi confirm nahi kiya gaya hai. Aap cart mein kuch badalna chahte hain ya kuch aur add karein?";
+        ? "No problem at all! Order has been cancelled and your cart is cleared. Let us know whenever you need anything from the Himalayas. 🙏"
+        : "Koi baat nahi ji! Order cancel kar diya gaya hai aur cart clear kar di gayi hai. Jab bhi aapko pure Himalayan utpaadon ki zaroorat ho, aap humein kabhi bhi message kar sakte hain. Aapka din shubh ho! 🌿";
     updateShoppingSession(cleanPhone, session);
     return {
       replyText: cancelPrompt,
       shouldSend: true,
       stage: session.stage,
-      cartCount: session.pendingCart.length,
+      cartCount: 0,
       orderCreated: false,
       handoffActive: false,
       detectedLanguage: detectedLang,
@@ -1456,10 +1687,10 @@ export async function processAiShoppingAssistantMessage(
   const cleanNoText = rawText.toLowerCase().replace(/[^a-z\s]/g, " ").trim();
   const isFinishedAdding =
     /^(?:nahi|nahi ji|no|nope|kuch nahi|bas|nothing|nothing else|aur kuch nahi|nahi bas|nahi aur kuch nahi|bas itna hi)\b/i.test(cleanNoText) &&
-    !/\b(?:ek|1|do|2|teen|3|packet|pack|jar|bottle|aur|haldi|honey|namak|almond|chahiye|kar do|kardo)\b/i.test(cleanNoText);
+    !/\b(?:ek|1|do|2|teen|3|packet|pack|jar|bottle|aur|haldi|honey|namak|almond|chahiye|kar do|kardo|order karna|lena|khareedna|cancel)\b/i.test(cleanNoText);
 
   if (isFinishedAdding && session.pendingCart.length > 0) {
-    if (session.deliveryAddress?.fullAddress) {
+    if (session.deliveryAddress?.fullAddress && isValidAddressText(session.deliveryAddress.fullAddress)) {
       const res = presentOrderConfirmationSummary(session, detectedLang);
       updateShoppingSession(cleanPhone, session);
       return res;
@@ -1481,11 +1712,64 @@ export async function processAiShoppingAssistantMessage(
 
   // Handle Address Delivery Input
   if (detected.isAddressProvided || session.stage === "awaiting_address") {
-    extractAndSaveAddress(rawText, session);
-    if (session.pendingCart.length > 0) {
+    const rawLower = rawText.toLowerCase().trim();
+    const isClaimingAddressGiven = /\b(?:dediya|de\s+diya|diya\s+hai|diya\s+ha|already\s+given|pehle\s+se\s+hai|upar\s+dekho|upar\s+hai|upar\s+diya|pehle\s+diya)\b/i.test(rawLower);
+
+    let addressAccepted = false;
+
+    if (isClaimingAddressGiven) {
+      // Check if session or past stored order has a valid address
+      const existingAddress = session.deliveryAddress?.fullAddress;
+      if (existingAddress && isValidAddressText(existingAddress)) {
+        addressAccepted = true;
+      } else {
+        // Try looking up stored orders for this customer phone
+        const pastOrders = getStoredOrders().filter((o: any) => {
+          const oPhone = (o.customerPhone || "").replace(/\D/g, "").slice(-10);
+          return oPhone === cleanPhone && o.deliveryAddress && isValidAddressText(o.deliveryAddress);
+        });
+        if (pastOrders.length > 0 && pastOrders[0].deliveryAddress) {
+          session.deliveryAddress = {
+            fullAddress: pastOrders[0].deliveryAddress,
+            pincode: pastOrders[0].pincode,
+          };
+          addressAccepted = true;
+        }
+      }
+
+      if (!addressAccepted) {
+        const askAddressAgain = "Ji, chat mein delivery address nahi mil raha hai. Kripya apna poora delivery address (Makaan no., Gali/Area, City, State) aur 6-digit PIN code yahan dobara bhej dijiye taaki order finalize karein. 🙏";
+        updateShoppingSession(cleanPhone, session);
+        return {
+          replyText: askAddressAgain,
+          shouldSend: true,
+          stage: "awaiting_address",
+          cartCount: session.pendingCart.length,
+          orderCreated: false,
+          handoffActive: false,
+          detectedLanguage: detectedLang,
+        };
+      }
+    } else {
+      addressAccepted = extractAndSaveAddress(rawText, session);
+    }
+
+    if (addressAccepted && session.pendingCart.length > 0) {
       const res = presentOrderConfirmationSummary(session, detectedLang);
       updateShoppingSession(cleanPhone, session);
       return res;
+    } else if (!addressAccepted && session.stage === "awaiting_address" && !isGeneralInquiry) {
+      const askValidAddress = "Theek hai ji! Kripya apna poora delivery address (House no., Gali/Area, City) aur 6-digit PIN code bhej dijiye taaki order finalize kar sakein. 📦";
+      updateShoppingSession(cleanPhone, session);
+      return {
+        replyText: askValidAddress,
+        shouldSend: true,
+        stage: "awaiting_address",
+        cartCount: session.pendingCart.length,
+        orderCreated: false,
+        handoffActive: false,
+        detectedLanguage: detectedLang,
+      };
     }
   }
 
@@ -1630,12 +1914,51 @@ export async function processAiShoppingAssistantMessage(
 // HELPER: ADDRESS EXTRACTION
 // ============================================================================
 
-function extractAndSaveAddress(text: string, session: WhatsAppShoppingSession): void {
+/**
+ * Rigorously checks whether customer input is a plausible physical delivery address.
+ * Rejects conversational acknowledgments, short phrases, or affirmations ("Dediya ha", "Theek hai", "Ok").
+ */
+export function isValidAddressText(text: string): boolean {
+  const clean = text.trim();
+  if (clean.length < 12) return false;
+
+  const lower = clean.toLowerCase();
+
+  // Reject common phrases that customers say instead of providing address
+  if (
+    /^(?:dediya|de\s+diya|dediya\s+ha|diya\s+hai|diya\s+ha|already\s+given|pehle\s+diya\s+tha|upar\s+dekho|theek\s+hai|haan|nahi|no|cancel|ok|done|yes|bye|hello|hi|namaste)$/i.test(
+      lower
+    )
+  ) {
+    return false;
+  }
+  if (
+    /\b(?:dediya\s+ha|de\s+diya\s+ha|diya\s+hai|pehle\s+diya|upar\s+hai|already\s+sent|kuch\s+nahi|nahi\s+lena|cancel)\b/i.test(
+      lower
+    )
+  ) {
+    return false;
+  }
+
+  // Must have a 6-digit Indian PIN code OR at least 2 address tokens with substantial length
+  const hasPin = /\b[1-9][0-9]{5}\b/.test(clean);
+  const addressTokens = clean.match(
+    /\b(?:house|flat|h\.no|ward|road|street|gali|lane|colony|nagar|sector|block|mohalla|village|gaon|dist|district|tehsil|state|near|opp|opposite|behind|pin|pincode|chauraha|chowk)\b/i
+  );
+
+  return Boolean(hasPin || (addressTokens && clean.length >= 20));
+}
+
+function extractAndSaveAddress(text: string, session: WhatsAppShoppingSession): boolean {
+  if (!isValidAddressText(text)) {
+    return false;
+  }
   const pinMatch = text.match(/\b([1-9][0-9]{5})\b/);
   session.deliveryAddress = {
     fullAddress: text.trim(),
     pincode: pinMatch ? pinMatch[1] : undefined,
   };
+  return true;
 }
 
 // ============================================================================
@@ -1654,12 +1977,19 @@ function presentOrderConfirmationSummary(
   session.awaitingConfirmationOrderTotal = totalAmount;
 
   const itemsList = session.pendingCart
-    .map(
-      (item, idx) =>
-        `${idx + 1}. ${item.productName} – ${item.variantName} × ${item.quantity} packet${
-          item.quantity > 1 ? "s" : ""
-        } = ₹${item.lineTotal.toLocaleString("en-IN")}`
-    )
+    .map((item, idx) => {
+      const lineVal =
+        typeof item.lineTotal === "number"
+          ? item.lineTotal
+          : typeof item.unitPrice === "number"
+          ? item.unitPrice * (item.quantity || 1)
+          : 0;
+      const variantSuffix = item.variantName ? ` – ${item.variantName}` : "";
+      const qty = item.quantity || 1;
+      return `${idx + 1}. ${item.productName}${variantSuffix} × ${qty} packet${
+        qty > 1 ? "s" : ""
+      } = ₹${lineVal.toLocaleString("en-IN")}`;
+    })
     .join("\n");
 
   const addressText = session.deliveryAddress?.fullAddress || "WhatsApp chat delivery address";
