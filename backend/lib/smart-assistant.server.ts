@@ -118,15 +118,15 @@ if (!globalThis.__crmConversationContexts) {
 
 /**
  * Checks if a human agent is currently handling this conversation.
- * Handoff remains active for 4 hours unless explicitly released.
+ * Handoff auto-expires after 10 minutes of inactivity so customers never get permanently muted.
  */
 export function isHumanAgentActive(phone: string): boolean {
   const cleanPhone = phone.replace(/\D/g, "").slice(-10);
   if (!cleanPhone) return false;
   const session = globalThis.__crmHumanTakeoverSessions?.get(cleanPhone);
   if (!session) return false;
-  const fourHours = 4 * 60 * 60 * 1000;
-  if (Date.now() - session.pausedAt > fourHours) {
+  const tenMinutes = 10 * 60 * 1000;
+  if (Date.now() - session.pausedAt > tenMinutes) {
     globalThis.__crmHumanTakeoverSessions?.delete(cleanPhone);
     return false;
   }
@@ -1136,11 +1136,11 @@ export async function processSmartCustomerReply(params: {
 
   // Safeguard 1: Human Agent Takeover active check
   if (isHumanAgentActive(cleanPhone) || context.handoffActive) {
-    const isOrderEnquiry =
-      /\b(?:order|status|confirm|track|parcel|kahan|kya|kab|pahuncha)\b/i.test(normalizedText) ||
-      /(?:ऑर्डर|कन्फर्म|स्टेटस|ट्रैकिंग|पार्सल)/i.test(normalizedText);
+    const isShoppingOrOrderEnquiry =
+      /\b(?:order|status|confirm|track|parcel|kahan|kya|kab|pahuncha|catalogue|catalog|product|products|rate|price|chahiye|bhejo|honey|badam|salt|namak|shilajit|turmeric|haldi)\b/i.test(normalizedText) ||
+      /(?:ऑर्डर|कन्फर्म|स्टेटस|ट्रैकिंग|पार्सल|कैटलॉग|शहद|बादाम|नमक)/i.test(normalizedText);
 
-    if (!isOrderEnquiry) {
+    if (!isShoppingOrOrderEnquiry) {
       return {
         replyText: "",
         intent: "human_handoff",
@@ -1150,7 +1150,7 @@ export async function processSmartCustomerReply(params: {
         detectedLanguage,
       };
     } else {
-      // Release takeover on order tracking / status questions so customer gets instant automated answers
+      // Release takeover on shopping or order tracking questions so customer gets instant automated answers
       globalThis.__crmHumanTakeoverSessions?.delete(cleanPhone);
       updateConversationContext(cleanPhone, { handoffActive: false });
     }

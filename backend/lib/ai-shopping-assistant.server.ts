@@ -1261,7 +1261,23 @@ export async function processAiShoppingAssistantMessage(
 
   // 3. Human Handoff Check
   const detected = detectAllQuestionsInMessage(rawText, session);
-  if (detected.isHumanHandoffRequest || (session.handoffActive && !rawText.toLowerCase().includes("bot"))) {
+  const isShoppingIntent =
+    detected.isCatalogueRequest ||
+    detected.isAddProductOrOrderRequest ||
+    detected.isOrderConfirmationResponse ||
+    detected.isAddressProvided ||
+    detected.isProductRecommendationRequest ||
+    detected.isStockEnquiry ||
+    detected.isDeliveryChargesEnquiry ||
+    detected.isDeliveryTimelineEnquiry ||
+    detected.isPurityQualityEnquiry ||
+    detected.isUsageOrDifferenceEnquiry ||
+    detected.isOrderStatusEnquiry ||
+    detected.isBillingOrInvoiceRequest ||
+    detected.isPaymentQrRequest ||
+    /\b(?:catalogue|catalog|product|products|jankari|price|rate|kya rate|kya price|order|pack|packet|bhejo|chahiye|mangwana|kharidna|confirm|karo|do|honey|badam|salt|namak|shilajit|turmeric|haldi|oil|tel|ghee|rajma|rice)\b/i.test(rawText);
+
+  if (detected.isHumanHandoffRequest) {
     session.handoffActive = true;
     session.stage = "human_handoff";
     updateShoppingSession(cleanPhone, session);
@@ -1280,6 +1296,30 @@ export async function processAiShoppingAssistantMessage(
       handoffActive: true,
       detectedLanguage: detectedLang,
     };
+  }
+
+  // If handoff was active but customer has resumed shopping, asking questions, or greeting, clear handoff!
+  if (session.handoffActive) {
+    if (isShoppingIntent || rawText.toLowerCase().includes("bot") || /^(?:hi|hello|namaste|pranam|hey)\b/i.test(rawText.trim())) {
+      session.handoffActive = false;
+      session.stage = "browsing";
+      updateShoppingSession(cleanPhone, session);
+    } else {
+      const handoffReply =
+        detectedLang === "en"
+          ? "Ji bilkul! Our store desk team has been notified and will assist you shortly. 🙏"
+          : "Ji bilkul! Hamari store desk team aapke message ko dekh rahi hai aur turant reply karegi. 🙏";
+
+      return {
+        replyText: handoffReply,
+        shouldSend: true,
+        stage: "human_handoff",
+        cartCount: session.pendingCart.length,
+        orderCreated: false,
+        handoffActive: true,
+        detectedLanguage: detectedLang,
+      };
+    }
   }
 
   // 3.5. Friendly Farewell Handling ("Bye", "Alvida", "Good night")

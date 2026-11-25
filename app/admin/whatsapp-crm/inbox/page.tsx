@@ -145,21 +145,26 @@ export default function WhatsAppCrmInboxPage() {
   useEffect(() => {
     let isMounted = true;
     const sync = async () => {
-      const { newMessagesCount } = await whatsappCrmService.syncLiveMessages();
-      if (newMessagesCount > 0 && isMounted) {
-        setConversations(whatsappCrmService.getConversations());
-        if (selectedConvId) {
-          setMessages(whatsappCrmService.getMessages(selectedConvId));
-        }
+      await whatsappCrmService.syncLiveMessages();
+      if (isMounted) {
+        const convs = whatsappCrmService.getConversations();
+        setConversations(convs);
+        setSelectedConvId((currentId) => {
+          const validId = currentId && convs.some((c) => c.id === currentId) ? currentId : (convs[0]?.id || "");
+          if (validId) {
+            setMessages(whatsappCrmService.getMessages(validId));
+          }
+          return validId;
+        });
       }
     };
     void sync();
-    const interval = setInterval(sync, 4000);
+    const interval = setInterval(sync, 3000);
     return () => {
       isMounted = false;
       clearInterval(interval);
     };
-  }, [selectedConvId]);
+  }, []);
 
   const selectedConv = conversations.find((c) => c.id === selectedConvId) || conversations[0];
 
@@ -236,9 +241,7 @@ export default function WhatsAppCrmInboxPage() {
 
     const newMsg = await whatsappCrmService.sendMessage(selectedConv.id, textToSend, "agent");
     setMessages((prev) => {
-      const alreadyInState = prev.some(
-        (m) => m.id === newMsg.id || (m.sender === "agent" && m.text.trim() === newMsg.text.trim())
-      );
+      const alreadyInState = prev.some((m) => m.id === newMsg.id);
       return alreadyInState ? prev : [...prev, newMsg];
     });
 
@@ -280,9 +283,7 @@ export default function WhatsAppCrmInboxPage() {
 
     const newMsg = await whatsappCrmService.sendMessage(selectedConv.id, text, "agent");
     setMessages((prev) => {
-      const alreadyInState = prev.some(
-        (m) => m.id === newMsg.id || (m.sender === "agent" && m.text.trim() === newMsg.text.trim())
-      );
+      const alreadyInState = prev.some((m) => m.id === newMsg.id);
       return alreadyInState ? prev : [...prev, newMsg];
     });
     setConversations(whatsappCrmService.getConversations());

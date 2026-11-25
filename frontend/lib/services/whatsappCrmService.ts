@@ -304,15 +304,11 @@ class WhatsAppCrmService {
       const all = localStorage.getItem(this.getStorageKey(`messages_${conversationId}`));
       const rawList: WhatsAppMessage[] = all ? JSON.parse(all) : INITIAL_MESSAGES[conversationId] || [];
       const seenIds = new Set<string>();
-      const seenSigs = new Set<string>();
       const cleanList: WhatsAppMessage[] = [];
       for (const m of rawList) {
         if (!m || !m.text) continue;
         if (m.id && seenIds.has(m.id)) continue;
-        const sig = `${m.sender}_${m.text.trim()}`;
-        if (seenSigs.has(sig) && !m.id?.startsWith("wamid.")) continue;
         if (m.id) seenIds.add(m.id);
-        seenSigs.add(sig);
         cleanList.push(m);
       }
       return cleanList;
@@ -461,13 +457,17 @@ class WhatsAppCrmService {
         }
 
         const convMessages = this.getMessages(conv.id);
-        const exists = convMessages.some(
-          (m) =>
-            m.id === msg.id ||
-            (((m.sender === "agent" && (msg.sender === "business" || msg.direction === "outbound")) ||
-              (m.sender === "customer" && (msg.sender === "customer" || msg.direction === "inbound"))) &&
-              m.text.trim() === (msg.text || "").trim())
-        );
+        const msgTime = new Date(msg.timestamp || msg.createdAt || Date.now()).getTime();
+        const exists = convMessages.some((m) => {
+          if (m.id && msg.id && m.id === msg.id) return true;
+          const mTime = new Date(m.createdAt || m.timestamp || 0).getTime();
+          const isSameSender =
+            (m.sender === "agent" && (msg.sender === "business" || msg.direction === "outbound")) ||
+            (m.sender === "customer" && (msg.sender === "customer" || msg.direction === "inbound"));
+          const isSameText = (m.text || "").trim() === (msg.text || "").trim();
+          // Only deduplicate un-ID'd optimistic messages within 5 seconds of the server timestamp
+          return isSameSender && isSameText && Math.abs(mTime - msgTime) < 5000;
+        });
 
         if (!exists) {
           convMessages.push({
