@@ -1622,3 +1622,62 @@ export function parseInboundWebhookPayload(payload: any): {
 
   return { messages, statuses };
 }
+
+/**
+ * Ensures Meta WABA override_callback_uri points to https://crm.prajnaa.in/api/webhooks/whatsapp
+ * Self-healing watchdog to prevent temporary tunnels or misconfigurations from hijacking webhooks.
+ */
+export async function ensureMetaWabaWebhookSubscription(): Promise<{
+  success: boolean;
+  callbackUri: string;
+  previousUri?: string;
+  error?: string;
+}> {
+  const token = process.env.WHATSAPP_ACCESS_TOKEN;
+  const wabaId = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || "1116143707469110";
+  const verifyToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || "prajnaa_whatsapp_verify_token";
+  const targetCallback = "https://crm.prajnaa.in/api/webhooks/whatsapp";
+
+  if (!token || !wabaId) {
+    return { success: false, callbackUri: targetCallback, error: "Missing WHATSAPP_ACCESS_TOKEN or WABA_ID" };
+  }
+
+  try {
+    // 1. Check current WABA subscription
+    const getRes = await fetch(`https://graph.facebook.com/v21.0/${wabaId}/subscribed_apps?access_token=${token}`);
+    const getData = await getRes.json().catch(() => ({}));
+    const currentApp = getData?.data?.[0];
+    const currentUri = currentApp?.override_callback_uri;
+
+    if (currentUri === targetCallback) {
+      return { success: true, callbackUri: targetCallback, previousUri: currentUri };
+    }
+
+    console.warn(`[WhatsApp Watchdog] Webhook URI diverged (${currentUri || "none"}). Re-aligning to ${targetCallback}...`);
+
+    // 2. Align WABA subscription to production URL
+    const postRes = await fetch(`https://graph.facebook.com/v21.0/${wabaId}/subscribed_apps`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        override_callback_uri: targetCallback,
+        verify_token: verifyToken,
+      }),
+    });
+    const postData = await postRes.json().catch(() => ({}));
+    const success = Boolean(postData?.success);
+
+    return {
+      success,
+      callbackUri: targetCallback,
+      previousUri: currentUri,
+      error: success ? undefined : (postData?.error?.message || "Failed to update WABA subscription"),
+    };
+  } catch (err: any) {
+    console.error("[WhatsApp Watchdog] Error ensuring WABA subscription:", err?.message || err);
+    return { success: false, callbackUri: targetCallback, error: err?.message || String(err) };
+  }
+}

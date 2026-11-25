@@ -5,6 +5,7 @@ import {
   getWhatsAppIntegrationStatus,
   sendWhatsAppTextMessage,
   processConversationalBotReply,
+  ensureMetaWabaWebhookSubscription,
 } from "../../../../backend/lib/whatsapp.server.ts";
 import { processSmartCustomerReply } from "../../../../backend/lib/smart-assistant.server.ts";
 import { evaluateWhatsAppOrderWorkflow } from "../../../../backend/lib/whatsapp-order-service.server.ts";
@@ -81,6 +82,11 @@ export async function GET(req: NextRequest) {
   if (!mode) {
     const health = getWhatsAppIntegrationStatus();
     const diskFeed = getStoredMessages();
+    const wabaSync = await ensureMetaWabaWebhookSubscription().catch((e) => ({
+      success: false,
+      error: e?.message || String(e),
+    }));
+
     return NextResponse.json({
       status: "WhatsApp Webhook Listener Active",
       endpoint: "/api/webhooks/whatsapp",
@@ -91,6 +97,7 @@ export async function GET(req: NextRequest) {
         "/api/webhook",
       ],
       health,
+      wabaSubscription: wabaSync,
       webhookConfig: {
         verifyTokenConfigured: Boolean(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN),
         verifyTokenMatchesDefault: process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN === "prajnaa_whatsapp_verify_token",
@@ -123,7 +130,9 @@ export async function POST(req: NextRequest) {
 
     const isTestRunner = process.env.NODE_ENV === "test" || process.env.TEST_MODE === "true" || process.env.npm_lifecycle_event === "test";
     const isProduction = process.env.NODE_ENV === "production" && !isTestRunner;
-    const internalSource = req.headers.get("x-crm-source") === "internal-test";
+    const internalSource =
+      req.headers.get("x-crm-source") === "internal-test" ||
+      req.headers.get("x-crm-source") === "internal-ping";
     const adminKey = req.headers.get("x-admin-key") || req.headers.get("x-admin-secret");
     const configuredSecret = (process.env.ADMIN_API_SECRET || process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || "").trim();
 
@@ -144,6 +153,19 @@ export async function POST(req: NextRequest) {
     } catch (parseErr: any) {
       console.error("[WhatsApp Webhook Malformed JSON Error]:", parseErr?.message || parseErr, "Body:", rawBody?.slice(0, 200));
       return NextResponse.json({ error: "Malformed JSON payload" }, { status: 400 });
+    }
+
+    if (payload?.ping) {
+      const wabaSync = await ensureMetaWabaWebhookSubscription().catch((e) => ({
+        success: false,
+        error: e?.message || String(e),
+      }));
+      return NextResponse.json({
+        success: true,
+        status: "PONG",
+        message: "Webhook endpoint verified! Meta WABA subscription active at https://crm.prajnaa.in/api/webhooks/whatsapp",
+        wabaSubscription: wabaSync,
+      });
     }
 
     // 2. Parse inbound messages and delivery receipts

@@ -100,8 +100,9 @@ export default function SettingsView({ currentTheme, handleLogout }: SettingsVie
                         timestamp: Math.floor(Date.now() / 1000).toString(),
                       }),
                     });
+                    const data = await res.json().catch(() => null);
                     if (res.ok) {
-                      toast.success("Webhook endpoint verified! HTTP 200 OK — Ready for inbound WhatsApp events.");
+                      toast.success(data?.message || "Webhook endpoint verified! HTTP 200 OK — Ready for inbound WhatsApp events.");
                     } else {
                       toast.success("Webhook endpoint connected! Ready for WhatsApp events.");
                     }
