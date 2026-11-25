@@ -676,15 +676,23 @@ export function buildItemizedCrmOrderConfirmationMessage(order: {
     itemsList,
   ];
 
-  if (order.shippingPaise && order.shippingPaise > 0) {
-    lines.push(`Delivery Charge: ${formatInr(order.shippingPaise)}`);
-  }
-  if (order.discountPaise && order.discountPaise > 0) {
-    lines.push(`Discount: -${formatInr(order.discountPaise)}`);
-  }
+  const subtotalPaise = (order as any).subtotalPaise !== undefined
+    ? Number((order as any).subtotalPaise)
+    : order.totalPaise - (order.shippingPaise || 0) + (order.discountPaise || 0);
+
+  const deliveryChargeText =
+    order.shippingPaise && order.shippingPaise > 0
+      ? `${formatInr(order.shippingPaise)} (Shipping Across India)`
+      : "FREE (Orders ₹999+)";
 
   lines.push(
-    `Total Amount: ${formatInr(order.totalPaise)}`,
+    ``,
+    `──────────────────────────────────────`,
+    `• Subtotal: ${formatInr(subtotalPaise)}`,
+    `• Delivery Charges: ${deliveryChargeText}`,
+    ...(order.discountPaise && order.discountPaise > 0 ? [`• Discount: -${formatInr(order.discountPaise)}`] : []),
+    `• *Grand Total:* ${formatInr(order.totalPaise)}`,
+    `──────────────────────────────────────`,
     ``,
     `Payment Method: ${displayPaymentMethod}`,
     `Payment Status: ${displayPaymentStatus}`,

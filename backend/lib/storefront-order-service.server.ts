@@ -698,6 +698,7 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     crmOrderId,
     externalOrderId,
     items,
+    subtotal: explicitSubtotal,
     discount,
     deliveryCharge,
     totalAmount,
@@ -710,6 +711,10 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     state,
     pincode,
   } = params;
+
+  const subtotal = explicitSubtotal !== undefined
+    ? explicitSubtotal
+    : (totalAmount - (deliveryCharge || 0) + (discount || 0));
 
   // 1. Idempotency Check: In-memory lock across rapid retries
   const dedupKey = externalOrderId || crmOrderId;
@@ -834,15 +839,26 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
     itemsListText,
   ];
 
-  if (deliveryCharge > 0) {
-    messageLines.push(`Delivery Charge: ₹${deliveryCharge.toLocaleString("en-IN")}`);
-  }
-  if (discount > 0) {
-    messageLines.push(`Discount: -₹${discount.toLocaleString("en-IN")}`);
-  }
+  const actualDeliveryCharge = Number(
+    deliveryCharge !== undefined && deliveryCharge !== null
+      ? deliveryCharge
+      : Math.max(0, totalAmount - (subtotal || totalAmount) + (discount || 0))
+  );
+
+  const deliveryChargeText =
+    actualDeliveryCharge === 0
+      ? "FREE (Orders ₹999+)"
+      : `₹${actualDeliveryCharge.toLocaleString("en-IN")} (Shipping Across India)`;
 
   messageLines.push(
+    ``,
+    `──────────────────────────────────────`,
+    `• Subtotal: ₹${subtotal.toLocaleString("en-IN")}`,
+    `• Delivery Charges: ${deliveryChargeText}`,
+    ...(discount > 0 ? [`• Discount: -₹${discount.toLocaleString("en-IN")}`] : []),
+    `• *Grand Total:* ₹${totalAmount.toLocaleString("en-IN")}`,
     `Total Order Amount: ₹${totalAmount.toLocaleString("en-IN")}`,
+    `──────────────────────────────────────`,
     ``,
     `Payment Method: ${displayPaymentMethod}`,
     `Payment Status: ${displayPaymentStatus}`,
@@ -870,7 +886,7 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
       orderContext: {
         customerName: displayCustName,
         orderNumber: crmOrderId,
-        totalAmount: `₹${Math.round(totalAmount).toLocaleString("en-IN")}`,
+        totalAmount: `₹${Math.round(totalAmount).toLocaleString("en-IN")} (${actualDeliveryCharge === 0 ? "FREE Delivery" : `Incl. ₹${actualDeliveryCharge} Delivery`})`,
         paymentStatus: displayPaymentStatus,
       },
     });

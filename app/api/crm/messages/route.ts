@@ -280,7 +280,20 @@ export async function POST(req: NextRequest) {
 
     // SCENARIO A: Inbound Customer Message (Triggers Instant Automated Reply)
     if (sender === "customer") {
-      const fromClean = (to || "").replace(/\D/g, "").slice(-10);
+      const adminPhone = (process.env.ADMIN_WHATSAPP_NUMBER || "918091265690").replace(/\D/g, "").slice(-10);
+      let customerPhoneTarget = to;
+      const fromNum = (body.from || "").replace(/\D/g, "");
+      const toNum = (to || "").replace(/\D/g, "");
+
+      if (fromNum && fromNum.length >= 10 && fromNum.slice(-10) !== adminPhone) {
+        customerPhoneTarget = body.from;
+      } else if (toNum && toNum.length >= 10 && toNum.slice(-10) !== adminPhone) {
+        customerPhoneTarget = to;
+      } else if (body.phone || body.customerPhone) {
+        customerPhoneTarget = body.phone || body.customerPhone;
+      }
+
+      const fromClean = (customerPhoneTarget || "").replace(/\D/g, "").slice(-10);
       const host = req.headers.get("host") || undefined;
       const msgId = body.id || `msg_cust_${Date.now()}`;
 
@@ -293,7 +306,7 @@ export async function POST(req: NextRequest) {
       try {
         const { processAiShoppingAssistantMessage } = await import("../../../../backend/lib/ai-shopping-assistant.server.ts");
         const aiResult = await processAiShoppingAssistantMessage({
-          customerPhone: to,
+          customerPhone: customerPhoneTarget,
           customerText: text,
           customerName,
           messageId: msgId,
@@ -310,14 +323,14 @@ export async function POST(req: NextRequest) {
         console.warn("[CRM Messages POST] AI Assistant fallback note:", aiErr);
         const { processSmartCustomerReply } = await import("../../../../backend/lib/smart-assistant.server.ts");
         botResult = await processSmartCustomerReply({
-          customerPhone: to,
+          customerPhone: customerPhoneTarget,
           customerText: text,
           customerName,
           reqHost: host,
         });
       }
 
-      const claim = await claimMessageForProcessing(msgId, { fromPhone: to, text });
+      const claim = await claimMessageForProcessing(msgId, { fromPhone: customerPhoneTarget, text });
 
       const resolvedName = (botResult as any)?.updatedCustomerName || customerName || "Customer";
 
@@ -325,7 +338,7 @@ export async function POST(req: NextRequest) {
         id: msgId,
         direction: "inbound",
         sender: "customer",
-        from: to,
+        from: customerPhoneTarget,
         to: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
         customerName: resolvedName,
         text,
@@ -379,7 +392,7 @@ export async function POST(req: NextRequest) {
       let autoReplyRecord: any = null;
       if (claim.claimed && botResult && botResult.shouldSend && botResult.replyText) {
         const autoReplyText = botResult.replyText;
-        const replyResult = await sendWhatsAppTextMessage({ to, text: autoReplyText });
+        const replyResult = await sendWhatsAppTextMessage({ to: customerPhoneTarget, text: autoReplyText });
 
         if (replyResult.success) {
           await markMessageReplySent(msgId, {
@@ -396,7 +409,7 @@ export async function POST(req: NextRequest) {
           direction: "outbound",
           sender: "business",
           from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
-          to,
+          to: customerPhoneTarget,
           customerName: resolvedName,
           text: autoReplyText,
           timestamp: new Date().toISOString(),

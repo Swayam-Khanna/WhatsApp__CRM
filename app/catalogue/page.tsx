@@ -561,6 +561,9 @@ export default function PremiumCataloguePage() {
   };
 
   // WhatsApp Multi-Item Cart Checkout Dispatcher
+  const shippingCharge = totalCartPrice >= 999 || totalCartPrice === 0 ? 0 : 50;
+  const grandTotalWithShipping = totalCartPrice + shippingCharge;
+
   const handleWhatsAppCheckout = () => {
     if (cart.length === 0) return;
 
@@ -571,6 +574,9 @@ export default function PremiumCataloguePage() {
         if (customerAddress) localStorage.setItem("prajnaa_cust_address", customerAddress);
       } catch {}
     }
+
+    const deliveryCharge = totalCartPrice >= 999 || totalCartPrice === 0 ? 0 : 50;
+    const grandTotal = totalCartPrice + deliveryCharge;
 
     const itemsListText = cart
       .map(
@@ -590,13 +596,49 @@ export default function PremiumCataloguePage() {
       `🛒 *ORDERED ITEMS (${totalCartItems} items):*`,
       itemsListText,
       `--------------------------------------`,
-      `💰 *Grand Total:* ₹${totalCartPrice.toLocaleString("en-IN")}`,
+      `• Subtotal: ₹${totalCartPrice.toLocaleString("en-IN")}`,
+      `• Delivery Charges: ${deliveryCharge === 0 ? "FREE (Orders ₹999+)" : `₹${deliveryCharge} (India Post Speed Post)`}`,
+      `💰 *Grand Total:* ₹${grandTotal.toLocaleString("en-IN")}`,
       `📦 *Fulfillment:* Shipping (Solan Hub, HP)`,
       `--------------------------------------`,
       `Namaste ji! Kripya mera order confirm kar dijiye and payment & dispatch details bhej dijiye.`,
     ].filter(Boolean);
 
     const fullMsg = lines.join("\n");
+    const cleanCustPhone = (customerPhone || "").replace(/\D/g, "");
+
+    // Auto-create order in CRM so it reflects in CRM orders immediately
+    if (cleanCustPhone.length >= 10) {
+      try {
+        fetch("/api/crm/orders", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            customerName: customerName || "Customer",
+            customerPhone: cleanCustPhone,
+            whatsappNumber: cleanCustPhone,
+            deliveryAddress: customerAddress || "Address provided via WhatsApp",
+            source: "storefront",
+            paymentMethod: "WhatsApp Order & Direct Payment",
+            paymentStatus: "pending",
+            subtotalPaise: totalCartPrice * 100,
+            shippingPaise: deliveryCharge * 100,
+            totalPaise: grandTotal * 100,
+            items: cart.map((it) => ({
+              productId: it.productId,
+              name: it.productName,
+              variantName: it.variantName,
+              quantity: it.qty,
+              price: it.price,
+              unitPricePaise: it.price * 100,
+              total: it.qty * it.price,
+              totalPaise: it.qty * it.price * 100,
+              weight: it.weight || it.variantName || "Standard Pack",
+            })),
+          }),
+        }).catch(() => {});
+      } catch {}
+    }
 
     try {
       fetch("/api/crm/messages", {
@@ -604,7 +646,7 @@ export default function PremiumCataloguePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sender: "customer",
-          from: (customerPhone || "web_visitor").replace(/\D/g, "") || "web_visitor",
+          from: cleanCustPhone || "web_visitor",
           to: cleanStorePhone,
           customerName: customerName || "Catalogue Customer",
           text: fullMsg,
@@ -1199,12 +1241,14 @@ export default function PremiumCataloguePage() {
                       <span className="font-mono font-bold text-neutral-900">₹{totalCartPrice.toLocaleString("en-IN")}</span>
                     </div>
                     <div className="flex justify-between text-neutral-600">
-                      <span>Shipping</span>
-                      <span className="font-semibold text-emerald-700">Shipping Across India</span>
+                      <span>Delivery Charges</span>
+                      <span className="font-semibold text-emerald-700">
+                        {shippingCharge === 0 ? "FREE (Orders ₹999+)" : "₹50 (India Post Speed Post)"}
+                      </span>
                     </div>
                     <div className="flex justify-between text-sm font-extrabold text-neutral-900 pt-2 border-t border-neutral-200">
                       <span>Grand Total</span>
-                      <span className="font-mono text-base text-[#0F3D2E]">₹{totalCartPrice.toLocaleString("en-IN")}</span>
+                      <span className="font-mono text-base text-[#0F3D2E]">₹{grandTotalWithShipping.toLocaleString("en-IN")}</span>
                     </div>
                   </div>
                 </>
@@ -1220,7 +1264,7 @@ export default function PremiumCataloguePage() {
                   className="w-full py-3.5 px-4 rounded-2xl bg-[#25D366] hover:bg-[#20ba5a] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg transition active:scale-[0.98] cursor-pointer"
                 >
                   <Phone className="w-4 h-4 fill-current" />
-                  <span>Order on WhatsApp 📲 (₹{totalCartPrice.toLocaleString("en-IN")})</span>
+                  <span>Order on WhatsApp 📲 (₹{grandTotalWithShipping.toLocaleString("en-IN")})</span>
                 </button>
                 <p className="text-[10px] text-center text-neutral-400">
                   Clicking opens WhatsApp with your itemized cart details ready to send.

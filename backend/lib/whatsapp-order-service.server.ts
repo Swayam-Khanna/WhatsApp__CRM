@@ -544,11 +544,20 @@ export function formatOrderConfirmationSummary(params: {
     .join("\n");
 
   const addrBlock = params.deliveryAddress ? `\n\n📍 Delivery Address: ${params.deliveryAddress}` : "";
+  const deliveryCharge = params.total >= 999 ? 0 : 50;
+  const grandTotal = params.total + deliveryCharge;
+  const deliveryText = deliveryCharge === 0 ? "FREE (Orders ₹999+)" : `₹${deliveryCharge} (Shipping Across India)`;
 
   return (
+    `Namaste ${nameLabel}! 🙏\n\n` +
     `${nameLabel}, aapka order:\n\n` +
     `${itemLines}\n\n` +
-    `Total: ₹${params.total.toLocaleString("en-IN")}${addrBlock}\n\n` +
+    `──────────────────────────────────────\n` +
+    `• Subtotal: ₹${params.total.toLocaleString("en-IN")}\n` +
+    `• Delivery Charges: ${deliveryText}\n` +
+    `• *Grand Total:* ₹${grandTotal.toLocaleString("en-IN")}\n` +
+    `──────────────────────────────────────` +
+    `${addrBlock}\n\n` +
     `Kya main aapka order confirm kar doon?`
   );
 }
@@ -859,16 +868,25 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
         .map((it: any, idx: number) => `${idx + 1}. ${it.name} - ${it.quantity} - ₹${(it.total || it.price * it.quantity).toLocaleString("en-IN")}`)
         .join("\n");
 
+      const deliveryCharge = order.amount >= 999 ? 0 : 50;
+      const grandTotal = order.amount + deliveryCharge;
+      const deliveryText = deliveryCharge === 0 ? "FREE (Orders ₹999+)" : `₹${deliveryCharge} (Shipping Across India)`;
+
       return {
         isOrderWorkflow: true,
         orderCreated: true,
         order,
         notification: creationResult.notification,
         replyText:
+          `🌿 *ORDER CONFIRMED • PRAJNAA HIMALAYAN HARVEST* 🌿\n\n` +
           `Namaste ${params.customerName || existingDraft.customerName || "Customer"} ji! 🙏\n\n` +
           `Aapka order *${order.orderNumber}* confirm ho gaya hai aur CRM Orders mein note kar liya gaya hai. 🌿\n\n` +
           `*Order Details:*\n${itemsListText}\n\n` +
-          `*Total Amount:* ₹${order.amount.toLocaleString("en-IN")}\n` +
+          `──────────────────────────────────────\n` +
+          `• Subtotal: ₹${order.amount.toLocaleString("en-IN")}\n` +
+          `• Delivery Charges: ${deliveryText}\n` +
+          `• *Grand Total:* ₹${grandTotal.toLocaleString("en-IN")}\n` +
+          `──────────────────────────────────────\n\n` +
           `*Delivery Address:* ${order.deliveryAddress}\n` +
           `*Payment Method:* ${order.paymentMethod || "Cash on Delivery / UPI"}\n\n` +
           `Hamaari team ise jaldi hi pack karke dispatch karegi. Dhanyavaad! ❤️`,

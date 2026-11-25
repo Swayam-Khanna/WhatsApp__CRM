@@ -471,7 +471,7 @@ export async function POST(req: Request) {
           orderContext: {
             customerName: persistedOrder.customerName || "Customer",
             orderNumber: orderNum,
-            totalAmount: `₹${Math.round(persistedOrder.totalPaise / 100).toLocaleString("en-IN")}`,
+            totalAmount: `₹${Math.round(persistedOrder.totalPaise / 100).toLocaleString("en-IN")} (${(persistedOrder.shippingPaise || 0) > 0 ? `Incl. ₹${Math.round(persistedOrder.shippingPaise / 100)} Delivery` : "FREE Delivery"})`,
             paymentStatus: persistedOrder.paymentStatus || "Pending",
           },
         });

@@ -48,6 +48,7 @@ import {
   type ShippingCalculationBreakdown,
   type ShippingService,
 } from "./shipping-calculator.server.ts";
+import { parseStructuredCatalogueOrder } from "./whatsapp-order-service.server.ts";
 import * as crypto from "crypto";
 
 // ============================================================================
@@ -151,6 +152,8 @@ declare global {
   var __prajnaaShoppingSessions: Map<string, WhatsAppShoppingSession> | undefined;
   // eslint-disable-next-line no-var
   var __processedOrderMsgIds: Set<string> | undefined;
+  // eslint-disable-next-line no-var
+  var __finalizedAiOrderMsgIds: Set<string> | undefined;
 }
 
 if (!globalThis.__prajnaaShoppingSessions) {
@@ -159,9 +162,13 @@ if (!globalThis.__prajnaaShoppingSessions) {
 if (!globalThis.__processedOrderMsgIds) {
   globalThis.__processedOrderMsgIds = new Set();
 }
+if (!globalThis.__finalizedAiOrderMsgIds) {
+  globalThis.__finalizedAiOrderMsgIds = new Set();
+}
 
 const shoppingSessions = globalThis.__prajnaaShoppingSessions;
 const processedOrderMsgIds = globalThis.__processedOrderMsgIds;
+const finalizedAiOrderMsgIds = globalThis.__finalizedAiOrderMsgIds;
 
 export function clean10DigitPhone(raw: string): string {
   return (raw || "").replace(/\D/g, "").slice(-10);
@@ -1344,6 +1351,70 @@ export async function processAiShoppingAssistantMessage(
     };
   }
 
+  // 4.6. Direct Prajnaa Market WhatsApp Order / Structured Catalogue Checkout
+  const isCatalogueOrderMsg =
+    /NEW ORDER.*PRAJNAA/i.test(rawText) ||
+    /ORDERED ITEMS/i.test(rawText) ||
+    /•\s*Qty:\s*\d+/i.test(rawText);
+
+  if (isCatalogueOrderMsg) {
+    const parsed = parseStructuredCatalogueOrder(rawText, catalogue);
+    if (parsed && parsed.items.length > 0) {
+      session.pendingCart = parsed.items.map((it) => ({
+        productId: it.productId,
+        productSlug: it.productSlug,
+        productName: it.productName,
+        variantName: it.variantName || "Standard Pack",
+        quantity: it.quantity,
+        unitPrice: it.unitPrice,
+        lineTotal: it.totalPrice,
+        sku: it.sku,
+      }));
+
+      if (parsed.customerName) {
+        session.customerName = parsed.customerName;
+      }
+      if (parsed.deliveryAddress) {
+        session.deliveryAddress = {
+          fullAddress: parsed.deliveryAddress,
+          pincode: parsed.pincode,
+        };
+      }
+
+      // If address is provided and valid, finalize confirmed order immediately!
+      if (session.deliveryAddress?.fullAddress && isValidAddressText(session.deliveryAddress.fullAddress)) {
+        return await finalizeConfirmedOrder(session, params, detectedLang);
+      } else {
+        session.stage = "awaiting_address";
+        updateShoppingSession(cleanPhone, session);
+        const { subtotal, deliveryCharge, totalAmount } = calculateCartSummary(
+          session.pendingCart,
+          session.deliveryAddress?.pincode
+        );
+        const deliveryText = deliveryCharge === 0 ? "FREE (Orders ₹999+)" : `₹${deliveryCharge}`;
+        const itemsSummary = session.pendingCart
+          .map((it, idx) => `${idx + 1}. ${it.productName} (${it.variantName}) × ${it.quantity} = ₹${it.lineTotal.toLocaleString("en-IN")}`)
+          .join("\n");
+        const reply =
+          `Namaste ${session.customerName || "Customer"} ji! 🙏\n\n` +
+          `Aapka Prajnaa Market order note kar liya gaya hai:\n\n${itemsSummary}\n\n` +
+          `• Subtotal: ₹${subtotal.toLocaleString("en-IN")}\n` +
+          `• Delivery Charges: ${deliveryText}\n` +
+          `• *Total Amount:* ₹${totalAmount.toLocaleString("en-IN")}\n\n` +
+          `Kripya apna *poora delivery address aur 6-digit PIN code* share kar dijiye taaki hum order confirm karke Solan hub se dispatch kar sakein. 🌿`;
+        return {
+          replyText: reply,
+          shouldSend: true,
+          stage: "awaiting_address",
+          cartCount: session.pendingCart.length,
+          orderCreated: false,
+          handoffActive: false,
+          detectedLanguage: detectedLang,
+        };
+      }
+    }
+  }
+
   // 5. Product Identification (Fuzzy, Synonyms & Dynamic)
   const isGeneralInquiry =
     detected.isCatalogueRequest ||
@@ -2027,7 +2098,7 @@ async function finalizeConfirmedOrder(
   const formattedPhone = session.formattedPhone;
 
   // Idempotency: Prevent duplicate order creation for same incoming message
-  if (params.messageId && processedOrderMsgIds.has(params.messageId)) {
+  if (params.messageId && finalizedAiOrderMsgIds.has(params.messageId)) {
     return {
       replyText: "Aapka order pehle hi confirm ho chuka hai ji. Hamari team packing kar rahi hai! 🌿",
       shouldSend: true,
@@ -2143,20 +2214,45 @@ async function finalizeConfirmedOrder(
   });
 
   if (params.messageId) {
-    processedOrderMsgIds.add(params.messageId);
+    finalizedAiOrderMsgIds.add(params.messageId);
   }
 
   // Reset cart after confirmed order
   session.pendingCart = [];
   session.stage = "order_confirmed";
 
+  const deliveryText =
+    deliveryCharge === 0
+      ? "FREE (Orders ₹999+)"
+      : `₹${deliveryCharge.toLocaleString("en-IN")}${shippingBreakdown?.serviceName ? ` (${shippingBreakdown.serviceName})` : " (Shipping Across India)"}`;
+
   const itemsSummary = (orderRecord.items || [])
-    .map((it: any) => `• ${it.quantity}x ${it.name} (${it.weight}) — ₹${it.total}`)
+    .map(
+      (it: any, idx: number) =>
+        `${idx + 1}. ${it.name}${it.weight && it.weight !== "Standard Pack" ? ` – ${it.weight}` : ""} × ${it.quantity} packet${
+          it.quantity > 1 ? "s" : ""
+        } = ₹${it.total.toLocaleString("en-IN")}`
+    )
     .join("\n");
 
-  const successMessage = `🌱 *Order Confirmed! — Team Prajnaa Market*\n\nDhanyawaad ${resolvedCustomerName} ji! 🙏 Aapka order successfully place ho gaya hai:\n\n• *Order ID:* #${crmOrderId}\n${itemsSummary ? `${itemsSummary}\n` : ""}• *Total Amount:* ₹${totalAmount.toLocaleString(
-    "en-IN"
-  )}\n• *Payment Mode:* Cash on Delivery (COD)\n• *Status:* Processing\n\nHamare Solan hub par pure organic packaging start ho gayi hai. Dispatch hote hi tracking update bhejenge! 🌿`;
+  const successMessage =
+    `🌿 *ORDER CONFIRMED • PRAJNAA HIMALAYAN HARVEST* 🌿\n\n` +
+    `Namaste ${resolvedCustomerName} ji! 🙏\n` +
+    `Thank you for ordering pure Himalayan farm harvests directly from mountain growers.\n\n` +
+    `📦 *Order ID:* #${crmOrderId}\n` +
+    `🔄 *Status:* Confirmed & Processing\n` +
+    `💳 *Payment Method:* Cash on Delivery (COD)\n\n` +
+    `🛒 *Ordered Items:*\n${itemsSummary}\n\n` +
+    `──────────────────────────────────────\n` +
+    `• Subtotal: ₹${subtotal.toLocaleString("en-IN")}\n` +
+    `• Delivery Charges: ${deliveryText}\n` +
+    `• *Grand Total:* ₹${totalAmount.toLocaleString("en-IN")}\n` +
+    `──────────────────────────────────────\n\n` +
+    `📍 *Delivery Address:*\n${fullAddress}\n\n` +
+    `🚚 *Dispatch Note:*\n` +
+    `Your parcel is being carefully packed at our Solan mountain hub. Tracking updates will be delivered directly to your WhatsApp once your parcel ships.\n\n` +
+    `*Team Prajnaa Market* 🌿\n` +
+    `_Pure Himalayan Produce directly from our village farmers._`;
 
   return {
     replyText: successMessage,
