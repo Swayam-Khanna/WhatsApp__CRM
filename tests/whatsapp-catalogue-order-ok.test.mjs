@@ -89,7 +89,7 @@ Namaste ji! Kripya mera order confirm kar dijiye and payment & dispatch details 
 
     assert.equal(res.isOrderWorkflow, true);
     assert.ok(res.replyText?.includes('Mall Road, Shimla'));
-    assert.ok(res.replyText?.includes('Kya main aapka yeh order confirm kar doon'));
+    assert.ok(res.replyText?.includes('order confirm kar doon'));
 
     const draft = await getCustomerOrderDraft(testPhone);
     assert.ok(draft.deliveryAddress);

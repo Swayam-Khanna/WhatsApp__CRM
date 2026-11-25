@@ -897,7 +897,7 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
   // =========================================================================
   // SCENARIO 1B: NO PENDING DRAFT + CUSTOMER ASKS "Order confirm karein" / "Kya mera order confirmed ha?"
   // =========================================================================
-  if (!existingDraft && (isConfirmation || /\b(?:order\s*confirm|kya\s*mera\s*order|confirm\s*hai|confirm\s*hua|mera\s*order\s*confirm|is\s*my\s*order\s*confirmed|order\s*book\s*ho\s*gaya)\b/i.test(q))) {
+  if (!existingDraft && !isCatalogueOrderMsg && extractedItems.length === 0 && (isConfirmation || /\b(?:order\s*confirm|kya\s*mera\s*order|confirm\s*hai|confirm\s*hua|mera\s*order\s*confirm|is\s*my\s*order\s*confirmed|order\s*book\s*ho\s*gaya)\b/i.test(q))) {
     const stored = getStoredOrders().filter((o: any) => {
       const ph = (o.customerPhone || "").replace(/\D/g, "");
       return ph.endsWith(p) || p.endsWith(ph.slice(-10));

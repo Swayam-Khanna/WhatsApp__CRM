@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sendWhatsAppTextMessage } from "../../../../backend/lib/whatsapp.server.ts";
+import { saveStoredMessage } from "../../../../backend/lib/crm-store.server.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -71,6 +72,7 @@ export async function POST(req: NextRequest) {
         };
 
         globalThis.__globalWhatsAppFeed.unshift(msgRecord);
+        saveStoredMessage(msgRecord);
         dispatchedRecipients.push({
           name: rec.name,
           phone: rec.phone,
