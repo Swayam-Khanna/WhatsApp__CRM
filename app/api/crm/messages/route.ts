@@ -3,6 +3,7 @@ import {
   sendWhatsAppTextMessage,
   sendWhatsAppMediaMessage,
   getWhatsAppIntegrationStatus,
+  runPeriodicMetaWebhookAudit,
 } from "../../../../backend/lib/whatsapp.server.ts";
 import {
   db as pgDb,
@@ -53,6 +54,9 @@ function invalidateMessagesCache() {
  * Filters out deleted contacts and returns authoritative deleted lists for universal multi-device sync.
  */
 export async function GET(req: NextRequest) {
+  // Continuous self-healing watchdog: Audit Meta WABA webhook subscription every 5 minutes in background
+  runPeriodicMetaWebhookAudit().catch(() => {});
+
   const { searchParams } = new URL(req.url);
   const phone = searchParams.get("phone");
   const cacheKey = phone ? phone.replace(/\D/g, "").slice(-10) : "all";

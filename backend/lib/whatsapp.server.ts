@@ -1681,3 +1681,23 @@ export async function ensureMetaWabaWebhookSubscription(): Promise<{
     return { success: false, callbackUri: targetCallback, error: err?.message || String(err) };
   }
 }
+
+let lastWatchdogAuditTimestamp = 0;
+const WATCHDOG_AUDIT_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+
+/**
+ * Runs a background audit of Meta WABA webhook subscription every 5 minutes.
+ * Ensures the override callback URI remains locked to https://crm.prajnaa.in/api/webhooks/whatsapp.
+ */
+export async function runPeriodicMetaWebhookAudit(): Promise<void> {
+  const now = Date.now();
+  if (now - lastWatchdogAuditTimestamp < WATCHDOG_AUDIT_INTERVAL_MS) {
+    return;
+  }
+  lastWatchdogAuditTimestamp = now;
+  try {
+    await ensureMetaWabaWebhookSubscription();
+  } catch (err: any) {
+    console.warn("[WhatsApp Watchdog] Periodic audit note:", err?.message || err);
+  }
+}
