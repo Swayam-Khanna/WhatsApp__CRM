@@ -477,6 +477,8 @@ interface Customer {
   unreadCount?: number;
   lastMessageTime?: string;
   lastMessageText?: string;
+  lastActivityAt?: number;
+  lastInboundAt?: number;
   assignedTo?: string;
   resolved?: boolean;
   notes?: string;
@@ -675,6 +677,49 @@ const DEMO_PHONE_NUMBERS = new Set([
 ]);
 
 const DEMO_NAME_REGEX = /^(Aman Verma|Sunita Devi|Rohan Sharma|Sneha Patel|Rahul Mehra|Priya Sharma|Amitabh Verma|Test Customer|Demo User)$/i;
+
+function formatShortActivityTime(ts?: string | number | null): string {
+  if (!ts) return "";
+  const ms = typeof ts === "number" ? ts : new Date(ts).getTime();
+  if (!ms || Number.isNaN(ms)) return "";
+  const diff = Date.now() - ms;
+  if (diff >= 0 && diff < 60_000) return "Just now";
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+}
+
+function hasSeenNotifiedEvent(eventId: string): boolean {
+  if (!eventId || typeof window === "undefined") return true;
+  try {
+    const raw = localStorage.getItem("prajnaa_notified_event_ids");
+    if (!raw) return false;
+    const arr: string[] = JSON.parse(raw);
+    return Array.isArray(arr) && arr.includes(eventId);
+  } catch {
+    return false;
+  }
+}
+
+function markNotifiedEventSeen(eventId: string): void {
+  if (!eventId || typeof window === "undefined") return;
+  try {
+    const raw = localStorage.getItem("prajnaa_notified_event_ids");
+    const arr: string[] = raw ? JSON.parse(raw) : [];
+    if (!arr.includes(eventId)) {
+      arr.push(eventId);
+      if (arr.length > 500) arr.splice(0, arr.length - 500);
+      localStorage.setItem("prajnaa_notified_event_ids", JSON.stringify(arr));
+    }
+  } catch {}
+}
+
+function sortCustomersByActivity(list: Customer[]): Customer[] {
+  return [...list].sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
+}
 
 function deduplicateAndSanitizeCustomers(custList: Customer[]): Customer[] {
   if (!Array.isArray(custList)) return [];
@@ -2043,6 +2088,43 @@ export default function PrajnaaMasterCrmApp() {
                   paymentMethod: ord.paymentMethod === "whatsapp" ? "WhatsApp Order & Direct Payment" : (ord.paymentMethod?.toUpperCase() || "COD"),
                 };
 
+                const orderTs = new Date(ord.createdAt || ord.updatedAt || Date.now()).getTime() || Date.now();
+                const wc = ord.whatsappConfirmation;
+                let confText = "";
+                if (wc?.sent && wc?.whatsappUrl) {
+                  try {
+                    const u = new URL(wc.whatsappUrl);
+                    confText = u.searchParams.get("text") || "";
+                  } catch {}
+                }
+                const confTs = wc?.sentAt ? new Date(wc.sentAt).getTime() : orderTs;
+                const activityTs = Math.max(orderTs, confTs || 0);
+                const confPreview = confText ? confText.replace(/\s+/g, " ").trim() : "";
+
+                // Ensure sent WhatsApp order confirmation appears in the customer's CRM chat window (e.g. 81257 50297)
+                if (wc?.sent && confText) {
+                  const confMsgId = wc.messageId || `msg_wc_${orderIdStr}`;
+                  setMessagesMap((prevMap) => {
+                    const existingMsgs = prevMap[targetCustId] || [];
+                    const alreadyHas = existingMsgs.some(
+                      (m) => m.id === confMsgId || (m.sender === "business" && m.text.trim() === confText.trim())
+                    );
+                    if (alreadyHas) return prevMap;
+                    const newConfMsg: Message = {
+                      id: confMsgId,
+                      sender: "business",
+                      text: confText,
+                      time: formatShortActivityTime(confTs),
+                      status: "sent",
+                      isAutomated: true,
+                    };
+                    return {
+                      ...prevMap,
+                      [targetCustId]: [...existingMsgs, newConfMsg],
+                    };
+                  });
+                }
+
                 let updatedCustomer: Customer;
                 if (existingIdx >= 0) {
                   const existing = prevCusts[existingIdx];
@@ -2050,18 +2132,26 @@ export default function PrajnaaMasterCrmApp() {
                   const isNewer = !existing.latestOrder || !existing.latestOrder.date ||
                     new Date(ord.createdAt || 0).getTime() >= new Date(existing.latestOrder.date || 0).getTime();
 
+                  const existingAct = existing.lastActivityAt || 0;
+                  const nextAct = Math.max(existingAct, activityTs);
+                  // Only show actual chat message preview; keep empty if no chat message was sent
+                  const resolvedPreview = existing.lastMessageText && !existing.lastMessageText.startsWith("📦 Order #")
+                    ? existing.lastMessageText
+                    : confPreview;
+
                   updatedCustomer = {
                     ...existing,
                     latestOrder: isNewer ? formattedOrder : existing.latestOrder,
-                    unreadCount: isNewToSession ? (existing.unreadCount || 0) + 1 : existing.unreadCount,
-                    lastMessageTime: isNewToSession ? "Just now" : existing.lastMessageTime,
-                    lastMessageText: isNewToSession ? `📦 Order #${ord.orderNumber || ord.id} received` : existing.lastMessageText,
+                    unreadCount: isNewToSession && Date.now() - orderTs < 120_000 ? (existing.unreadCount || 0) + 1 : existing.unreadCount,
+                    lastActivityAt: nextAct,
+                    lastMessageTime: resolvedPreview ? (existing.lastMessageTime || formatShortActivityTime(nextAct)) : (existing.lastMessageTime || formatShortActivityTime(orderTs)),
+                    lastMessageText: resolvedPreview || "",
                   };
                 } else {
                   updatedCustomer = {
                     id: targetCustId,
                     name: isRajat ? "Rajat Katnoria" : (ord.customerName || "Web Shopper"),
-                    phone: isRajat ? "+91 70184 90629" : (ord.customerPhone?.startsWith("+91") ? ord.customerPhone : `+91 ${ord.customerPhone || "9999999999"}`),
+                    phone: isRajat ? "+91 70184 90629" : (ord.customerPhone?.startsWith("+91") ? ord.customerPhone : `+91 ${ord.customerPhone || ""}`),
                     email: ord.customerEmail || "customer@prajnaa.com",
                     location: `${snap.city || "Dehradun"}, ${snap.state || "Uttarakhand"}`,
                     totalOrders: 1,
@@ -2077,8 +2167,9 @@ export default function PrajnaaMasterCrmApp() {
                       country: "India",
                     },
                     unreadCount: 0,
-                    lastMessageTime: "Just now",
-                    lastMessageText: `📦 Order #${ord.orderNumber || ord.id} confirmation sent to customer`,
+                    lastActivityAt: activityTs,
+                    lastMessageTime: formatShortActivityTime(activityTs),
+                    lastMessageText: confPreview || "",
                     latestOrder: formattedOrder,
                   };
                 }
@@ -2089,11 +2180,13 @@ export default function PrajnaaMasterCrmApp() {
                   updatedCustomer.id = "cust_wa_7018490629";
                 }
 
-                // If this is a newly arrived order in this session, auto-select customer and notify
+                // Only trigger popup notifications for genuinely NEW orders (within last 2 minutes) that haven't been shown
                 if (isNewToSession && orderIdStr) {
                   notifiedOrdersRef.current.add(orderIdStr);
-                  // WhatsApp notifications and audio chimes MUST NOT be shown on the login page or during cold startup
-                  if (isAuthRef.current && !isInitialSyncRef.current) {
+                  const eventKey = `ord_${orderIdStr}`;
+                  const isRecentOrder = Date.now() - orderTs < 120_000;
+                  if (isAuthRef.current && !isInitialSyncRef.current && isRecentOrder && !hasSeenNotifiedEvent(eventKey)) {
+                    markNotifiedEventSeen(eventKey);
                     setSelectedCustomerId(targetCustId);
                     playOrderChime();
                     toast.success(
@@ -2110,14 +2203,16 @@ export default function PrajnaaMasterCrmApp() {
                         duration: 8000,
                       }
                     );
+                  } else {
+                    markNotifiedEventSeen(eventKey);
                   }
                 }
 
-                // Move target customer to the very top (index 0) of the list
+                // Always sort by most recent activity so newest orders & chats stay at the top
                 const remainingCusts = prevCusts.filter(
                   (c) => c.id !== targetCustId && (!cleanPhone10 || c.phone.replace(/\D/g, "").slice(-10) !== cleanPhone10)
                 );
-                return deduplicateAndSanitizeCustomers([updatedCustomer, ...remainingCusts]);
+                return sortCustomersByActivity(deduplicateAndSanitizeCustomers([updatedCustomer, ...remainingCusts]));
               });
 
               // Add to shipments
@@ -2239,18 +2334,26 @@ export default function PrajnaaMasterCrmApp() {
                 (a, b) => new Date(a.timestamp || a.createdAt || 0).getTime() - new Date(b.timestamp || b.createdAt || 0).getTime()
               );
               const latest = custMsgs[custMsgs.length - 1];
-              const latestTime = latest.timestamp || latest.createdAt
-                ? new Date(latest.timestamp || latest.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-                : "Just now";
+              const latestTs = new Date(latest.timestamp || latest.createdAt || 0).getTime() || 0;
+              const latestTime = formatShortActivityTime(latestTs) || "Just now";
+              const latestInboundMsg = [...custMsgs].reverse().find((m) => m.direction === "inbound" || m.sender === "customer");
+              const latestInboundTs = latestInboundMsg ? (new Date(latestInboundMsg.timestamp || latestInboundMsg.createdAt || 0).getTime() || 0) : 0;
 
-              if (cust.lastMessageText !== latest.text) {
+              if (
+                cust.lastMessageText !== latest.text ||
+                (latestTs > (cust.lastActivityAt || 0)) ||
+                (latestInboundTs > (cust.lastInboundAt || 0))
+              ) {
                 custsModified = true;
                 const isIncomingNew = (latest.direction === "inbound" || latest.sender === "customer") && cust.id !== selectedCustomerId;
+                const isRecentMsg = latestTs > 0 && Date.now() - latestTs < 120_000;
                 nextCustomers[idx] = {
                   ...cust,
                   lastMessageText: latest.text,
                   lastMessageTime: latestTime,
-                  unreadCount: isIncomingNew ? (cust.unreadCount || 0) + 1 : (cust.id === selectedCustomerId ? 0 : cust.unreadCount),
+                  lastActivityAt: Math.max(cust.lastActivityAt || 0, latestTs),
+                  lastInboundAt: Math.max(cust.lastInboundAt || 0, latestInboundTs),
+                  unreadCount: isIncomingNew && isRecentMsg ? (cust.unreadCount || 0) + 1 : (cust.id === selectedCustomerId ? 0 : cust.unreadCount),
                 };
 
                 // Propagate customer name update if detected
@@ -2261,15 +2364,19 @@ export default function PrajnaaMasterCrmApp() {
                   nextCustomers[idx].name = namedMsg.customerName;
                 }
 
-                // Toast notification for incoming WhatsApp message (alerted strictly ONCE per message ID)
+                // Toast notification ONLY for genuinely new incoming WhatsApp messages (< 2 min old)
+                const msgEventKey = latest.id ? `msg_${latest.id}` : "";
                 if (
                   isAuthRef.current &&
                   !isInitialSyncRef.current &&
                   isIncomingNew &&
+                  isRecentMsg &&
                   latest.id &&
-                  !notifiedMessageIdsRef.current.has(latest.id)
+                  !notifiedMessageIdsRef.current.has(latest.id) &&
+                  !hasSeenNotifiedEvent(msgEventKey)
                 ) {
                   notifiedMessageIdsRef.current.add(latest.id);
+                  markNotifiedEventSeen(msgEventKey);
                   toast.info(`💬 New WhatsApp message from ${nextCustomers[idx].name}: "${(latest.text || '').slice(0, 45)}..."`, {
                     action: {
                       label: "Reply",
@@ -2280,6 +2387,8 @@ export default function PrajnaaMasterCrmApp() {
                     },
                     duration: 7000,
                   });
+                } else if (msgEventKey) {
+                  markNotifiedEventSeen(msgEventKey);
                 }
               }
             }
@@ -2297,6 +2406,9 @@ export default function PrajnaaMasterCrmApp() {
                 (a, b) => new Date(a.timestamp || a.createdAt || 0).getTime() - new Date(b.timestamp || b.createdAt || 0).getTime()
               );
               const latest = msgs[msgs.length - 1];
+              const latestTs = new Date(latest.timestamp || latest.createdAt || 0).getTime() || 0;
+              const latestInboundMsg = [...msgs].reverse().find((m) => m.direction === "inbound" || m.sender === "customer");
+              const latestInboundTs = latestInboundMsg ? (new Date(latestInboundMsg.timestamp || latestInboundMsg.createdAt || 0).getTime() || 0) : 0;
               const formattedPhone = isRajat ? "+91 70184 90629" : (phoneKey.length === 10 ? `+91 ${phoneKey.slice(0, 5)} ${phoneKey.slice(5)}` : `+${phoneKey}`);
               const namedMsg = msgs.find(
                 (m) => m.customerName && m.customerName !== "Customer" && m.customerName !== "Patron" && !m.customerName.startsWith("Patron (") && !m.customerName.startsWith("+91")
@@ -2307,9 +2419,8 @@ export default function PrajnaaMasterCrmApp() {
                 ? "Store Mobile (+91 80912 65690)"
                 : (namedMsg?.customerName || latest.customerName || `Patron (${formattedPhone})`);
 
-              const latestTime = latest.timestamp || latest.createdAt
-                ? new Date(latest.timestamp || latest.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-                : "Just now";
+              const latestTime = formatShortActivityTime(latestTs) || "Just now";
+              const isRecentMsg = latestTs > 0 && Date.now() - latestTs < 120_000;
 
               const newCustId = isRajat ? "cust_wa_7018490629" : (phoneKey === adminPhoneClean ? "cust_admin_mobile" : (latest.customerId || `cust_wa_${phoneKey}`));
               const newCust: Customer = {
@@ -2330,9 +2441,11 @@ export default function PrajnaaMasterCrmApp() {
                   pincode: isRajat ? "248001" : "173212",
                   country: "India",
                 },
-                unreadCount: (latest.direction === "inbound" || latest.sender === "customer") ? 1 : 0,
+                unreadCount: (latest.direction === "inbound" || latest.sender === "customer") && isRecentMsg ? 1 : 0,
                 lastMessageText: latest.text,
                 lastMessageTime: latestTime,
+                lastActivityAt: latestTs,
+                lastInboundAt: latestInboundTs,
                 latestOrder: {
                   id: `inq_${phoneKey}`,
                   orderNumber: "INQUIRY-ONLY",
@@ -2353,13 +2466,17 @@ export default function PrajnaaMasterCrmApp() {
               nextCustomers.unshift(newCust);
               custsModified = true;
 
+              const msgEventKey = latest.id ? `msg_${latest.id}` : "";
               if (
                 isAuthRef.current &&
                 !isInitialSyncRef.current &&
+                isRecentMsg &&
                 latest.id &&
-                !notifiedMessageIdsRef.current.has(latest.id)
+                !notifiedMessageIdsRef.current.has(latest.id) &&
+                !hasSeenNotifiedEvent(msgEventKey)
               ) {
                 notifiedMessageIdsRef.current.add(latest.id);
+                markNotifiedEventSeen(msgEventKey);
                 toast.info(`💬 New customer inquiry from ${contactName}!`, {
                   action: {
                     label: "View Chat",
@@ -2370,11 +2487,13 @@ export default function PrajnaaMasterCrmApp() {
                   },
                   duration: 7000,
                 });
+              } else if (msgEventKey) {
+                markNotifiedEventSeen(msgEventKey);
               }
             }
           });
 
-          const sanitizedCusts = deduplicateAndSanitizeCustomers(nextCustomers);
+          const sanitizedCusts = sortCustomersByActivity(deduplicateAndSanitizeCustomers(nextCustomers));
           if (custsModified || sanitizedCusts.length !== customersRef.current.length) {
             customersRef.current = sanitizedCusts;
             setCustomers(sanitizedCusts);
@@ -2413,15 +2532,14 @@ export default function PrajnaaMasterCrmApp() {
                         (ex.sender === "customer" && (dbM.sender === "customer" || dbM.direction === "inbound"))))
                 );
 
-                const normalizedStatus = dbM.status === "failed" ? "sent" : (dbM.status || "delivered");
+                const normalizedStatus = dbM.status || "delivered";
 
                 if (existingIndex !== -1) {
-                  // If existing message in UI was marked failed, auto-heal it
-                  if (currentList[existingIndex].status === "failed" || currentList[existingIndex].status !== normalizedStatus) {
+                  if (currentList[existingIndex].status !== normalizedStatus || currentList[existingIndex].error !== dbM.error) {
                     currentList[existingIndex] = {
                       ...currentList[existingIndex],
-                      status: normalizedStatus,
-                      error: undefined,
+                      status: normalizedStatus as any,
+                      error: dbM.error,
                     };
                     mapModified = true;
                   }
@@ -2432,6 +2550,7 @@ export default function PrajnaaMasterCrmApp() {
                     text: dbM.text,
                     time: timeStr,
                     status: normalizedStatus as any,
+                    error: dbM.error,
                     isAutomated: Boolean(dbM.isAutomated),
                     type: dbM.type || (dbM.mediaId ? "image" : "text"),
                     mediaId: dbM.mediaId,
@@ -3504,10 +3623,15 @@ export default function PrajnaaMasterCrmApp() {
       const idx = prevCusts.findIndex((c) => c.id === selectedCustomerId);
       if (idx === -1) return prevCusts;
       const updated = [...prevCusts];
-      const target = { ...updated[idx], lastMessageText: messageText, lastMessageTime: "Just now" };
+      const target = {
+        ...updated[idx],
+        lastMessageText: messageText,
+        lastMessageTime: "Just now",
+        lastActivityAt: Date.now(),
+      };
       updated.splice(idx, 1);
       updated.unshift(target);
-      return updated;
+      return sortCustomersByActivity(updated);
     });
 
     setInputMessage("");
@@ -7678,6 +7802,11 @@ export default function PrajnaaMasterCrmApp() {
                   ) : (
                     filteredCustomers.map((cust) => {
                     const isSelected = cust.id === selectedCustomerId;
+                    const isOnline = Boolean(cust.lastInboundAt && Date.now() - cust.lastInboundAt < 15 * 60 * 1000);
+                    const chatPreview =
+                      cust.lastMessageText && !cust.lastMessageText.startsWith("📦 Order #")
+                        ? cust.lastMessageText
+                        : "";
                     return (
                       <div
                         key={cust.id}
@@ -7692,17 +7821,20 @@ export default function PrajnaaMasterCrmApp() {
                           isSelected ? "bg-[#EBF7F2] border-l-4 border-emerald-600" : "hover:bg-neutral-50"
                         }`}
                       >
-                        <div className="relative shrink-0">
+                        <div className="relative shrink-0" title={isOnline ? "Online (Active on WhatsApp)" : "Offline"}>
                           {cust.avatar ? (
                             <img src={cust.avatar} alt={cust.name} className="h-10 w-10 rounded-full object-cover border border-neutral-200" />
                           ) : (
                             <div className="h-10 w-10 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center border border-emerald-200">
-                              {cust.name.split(" ").map((n) => n[0]).join("")}
+                              {cust.name.split(" ").map((n) => n[0]).join("").slice(0, 2)}
                             </div>
                           )}
-                          <div className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 bg-emerald-500 rounded-full border-2 border-white flex items-center justify-center">
-                            <span className="text-[7px] text-white">💬</span>
-                          </div>
+                          {isOnline && (
+                            <span
+                              className="absolute bottom-0 right-0 h-3 w-3 bg-emerald-500 rounded-full border-2 border-white shadow-2xs"
+                              title="Online"
+                            />
+                          )}
                         </div>
 
                         <div className="flex-1 min-w-0">
@@ -7710,7 +7842,9 @@ export default function PrajnaaMasterCrmApp() {
                             <h4 className="text-xs font-bold text-neutral-900 truncate">{cust.name}</h4>
                             <span className="text-[10px] text-neutral-400 font-medium">{cust.lastMessageTime}</span>
                           </div>
-                          <p className="text-[11px] text-neutral-500 truncate mt-0.5 leading-snug">{cust.lastMessageText}</p>
+                          <p className="text-[11px] text-neutral-500 truncate mt-0.5 leading-snug min-h-[16px]">
+                            {chatPreview}
+                          </p>
                         </div>
 
                         <div className="shrink-0 pt-0.5">
@@ -7718,9 +7852,9 @@ export default function PrajnaaMasterCrmApp() {
                             <span className="h-4 min-w-[16px] px-1 bg-emerald-600 text-white text-[9px] font-bold rounded-full flex items-center justify-center shadow-2xs">
                               {cust.unreadCount}
                             </span>
-                          ) : (
+                          ) : chatPreview ? (
                             <CheckCheck className="h-3.5 w-3.5 text-sky-500" />
-                          )}
+                          ) : null}
                         </div>
                       </div>
                     );
@@ -7741,30 +7875,47 @@ export default function PrajnaaMasterCrmApp() {
                       <ArrowLeft className="h-5 w-5" />
                     </button>
 
-                    <div className="relative">
-                      {currentCustomer?.avatar ? (
-                        <img src={currentCustomer.avatar} alt={currentCustomer.name} className="h-9 w-9 md:h-10 md:w-10 rounded-full object-cover border border-neutral-200 shadow-2xs" />
-                      ) : (
-                        <div className="h-9 w-9 md:h-10 md:w-10 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center">
-                          {currentCustomer.name.split(" ").map((n) => n[0]).join("")}
-                        </div>
-                      )}
-                      <div className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 bg-emerald-500 rounded-full border-2 border-white flex items-center justify-center">
-                        <span className="text-[7px] text-white">💬</span>
-                      </div>
-                    </div>
+                    {(() => {
+                      const isCurrentOnline = Boolean(
+                        currentCustomer?.lastInboundAt && Date.now() - currentCustomer.lastInboundAt < 15 * 60 * 1000
+                      );
+                      return (
+                        <>
+                          <div className="relative" title={isCurrentOnline ? "Online (Active on WhatsApp)" : "Offline"}>
+                            {currentCustomer?.avatar ? (
+                              <img src={currentCustomer.avatar} alt={currentCustomer.name} className="h-9 w-9 md:h-10 md:w-10 rounded-full object-cover border border-neutral-200 shadow-2xs" />
+                            ) : (
+                              <div className="h-9 w-9 md:h-10 md:w-10 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center">
+                                {currentCustomer.name.split(" ").map((n) => n[0]).join("").slice(0, 2)}
+                              </div>
+                            )}
+                            {isCurrentOnline && (
+                              <span
+                                className="absolute bottom-0 right-0 h-3 w-3 bg-emerald-500 rounded-full border-2 border-white shadow-2xs"
+                                title="Online"
+                              />
+                            )}
+                          </div>
 
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <h3 className="font-bold text-xs md:text-sm text-neutral-900 leading-none truncate max-w-[130px] sm:max-w-none">{currentCustomer.name}</h3>
-                        {currentCustomer.isVip && (
-                          <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 hidden sm:inline-flex items-center gap-1">
-                            <span className="text-emerald-600">✓</span> VIP
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[10px] md:text-[11px] text-neutral-500 font-mono">{currentCustomer.phone}</span>
-                    </div>
+                          <div>
+                            <div className="flex items-center gap-1.5">
+                              <h3 className="font-bold text-xs md:text-sm text-neutral-900 leading-none truncate max-w-[130px] sm:max-w-none">{currentCustomer.name}</h3>
+                              {currentCustomer.isVip && (
+                                <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 hidden sm:inline-flex items-center gap-1">
+                                  <span className="text-emerald-600">✓</span> VIP
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] md:text-[11px] text-neutral-500 font-mono">{currentCustomer.phone}</span>
+                              {isCurrentOnline && (
+                                <span className="text-[10px] font-semibold text-emerald-600">• Online</span>
+                              )}
+                            </div>
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
 
                   <div className="flex items-center gap-1.5 text-neutral-500 shrink-0 flex-nowrap">
