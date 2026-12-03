@@ -383,21 +383,23 @@ class WhatsAppCrmService {
             sender: "business",
           }),
         });
-        const data = await res.json();
-        if (data.success) {
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success) {
           newMsg.id = data.result?.messageId || newMsg.id;
           newMsg.status = data.result?.success ? "delivered" : "sent";
           (newMsg as any).metaStatus = data.result?.success ? "delivered" : "pending";
           (newMsg as any).whatsappUrl = data.result?.whatsappUrl;
         } else {
-          newMsg.status = "sent";
-          (newMsg as any).metaStatus = "pending";
-          (newMsg as any).metaPending = true;
+          newMsg.status = "failed";
+          (newMsg as any).error = data?.error || "Failed to deliver WhatsApp message";
+          (newMsg as any).metaStatus = "failed";
+          (newMsg as any).metaPending = false;
         }
       } catch (err: any) {
-        newMsg.status = "sent";
-        (newMsg as any).metaStatus = "pending";
-        (newMsg as any).metaPending = true;
+        newMsg.status = "failed";
+        (newMsg as any).error = err?.message || "Network error while sending WhatsApp message";
+        (newMsg as any).metaStatus = "failed";
+        (newMsg as any).metaPending = false;
       }
 
       // Update persisted message status in localStorage

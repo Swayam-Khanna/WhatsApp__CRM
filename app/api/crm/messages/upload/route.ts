@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { uploadWhatsAppMedia, sendWhatsAppMediaMessage } from "../../../../../backend/lib/whatsapp.server.ts";
+import { uploadWhatsAppMedia, sendWhatsAppMediaMessage, validateWhatsAppPhoneNumber } from "../../../../../backend/lib/whatsapp.server.ts";
 import { saveStoredMessage } from "../../../../../backend/lib/crm-store.server.ts";
 import { getDatabase } from "../../../../../lib/mongodb.ts";
 
@@ -21,6 +21,13 @@ export async function POST(req: NextRequest) {
 
     if (!to) {
       return NextResponse.json({ error: "Recipient phone number ('to') is required" }, { status: 400 });
+    }
+    const phoneCheck = validateWhatsAppPhoneNumber(to);
+    if (!phoneCheck.valid) {
+      return NextResponse.json(
+        { success: false, invalidPhone: true, error: phoneCheck.error || `Invalid phone number "${to}". Media was NOT sent.` },
+        { status: 400 }
+      );
     }
     if (!file) {
       return NextResponse.json({ error: "File attachment is required" }, { status: 400 });

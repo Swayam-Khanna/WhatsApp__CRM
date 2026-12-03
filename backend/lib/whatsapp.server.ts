@@ -7,6 +7,9 @@ export interface WhatsAppMessageResult {
   mode: "cloud_api" | "direct_link_fallback";
   whatsappUrl?: string;
   metaPending?: boolean;
+  invalidPhone?: boolean;
+  errorCode?: number;
+  requiresTemplate?: boolean;
   error?: string;
 }
 
@@ -140,6 +143,77 @@ export function normalizeWhatsAppPhoneNumber(phone: string): string {
 }
 
 /**
+ * Validates whether a phone number is a valid E.164 WhatsApp recipient (Indian or International).
+ * Rejects short/malformed numbers, invalid Indian prefixes (0-5), all-same-digit placeholders,
+ * and sequential dummy patterns before any message is dispatched.
+ */
+export function validateWhatsAppPhoneNumber(phone: string): {
+  valid: boolean;
+  normalized: string;
+  phone10: string;
+  error?: string;
+} {
+  if (!phone || !String(phone).trim()) {
+    return { valid: false, normalized: "", phone10: "", error: "Phone number is required." };
+  }
+  const rawDigits = String(phone).replace(/\D/g, "");
+  if (rawDigits.length < 10) {
+    return {
+      valid: false,
+      normalized: rawDigits,
+      phone10: rawDigits,
+      error: `Invalid phone number "${phone}": must contain at least 10 digits.`,
+    };
+  }
+
+  const normalized = normalizeWhatsAppPhoneNumber(phone);
+  if (normalized.length < 10 || normalized.length > 15) {
+    return {
+      valid: false,
+      normalized,
+      phone10: normalized.slice(-10),
+      error: `Invalid phone number "${phone}": length must be 10 to 15 digits.`,
+    };
+  }
+
+  const phone10 = normalized.slice(-10);
+
+  // Reject repeated single-digit placeholders (e.g., 9999999999, 8888888888, 0000000000)
+  if (/^(\d)\1{9}$/.test(phone10)) {
+    return {
+      valid: false,
+      normalized,
+      phone10,
+      error: `Invalid phone number "${phone}": placeholder repeated digits are not allowed.`,
+    };
+  }
+
+  // Reject sequential dummy numbers
+  if (phone10 === "1234567890" || phone10 === "0123456789") {
+    return {
+      valid: false,
+      normalized,
+      phone10,
+      error: `Invalid phone number "${phone}": dummy sequential number is not valid.`,
+    };
+  }
+
+  // Strict Indian mobile validation (91 + 10 digits starting with 6, 7, 8, or 9)
+  if (normalized.startsWith("91")) {
+    if (normalized.length !== 12 || !/^[6-9]\d{9}$/.test(phone10)) {
+      return {
+        valid: false,
+        normalized,
+        phone10,
+        error: `Invalid Indian mobile number "${phone}": must be a valid 10-digit number starting with 6, 7, 8, or 9.`,
+      };
+    }
+  }
+
+  return { valid: true, normalized, phone10 };
+}
+
+/**
  * Sends an outbound WhatsApp text or template message via Cloud API or staging fallback.
  */
 /**
@@ -194,7 +268,18 @@ export async function sendWhatsAppTextMessage(params: {
     paymentStatus?: string;
   };
 }): Promise<WhatsAppMessageResult> {
-  const formattedTo = normalizeWhatsAppPhoneNumber(params.to);
+  const validation = validateWhatsAppPhoneNumber(params.to);
+  if (!validation.valid) {
+    console.warn("[WhatsApp Service] Blocked invalid recipient phone:", params.to, validation.error);
+    return {
+      success: false,
+      recipientPhone: validation.normalized || String(params.to || ""),
+      mode: "cloud_api",
+      invalidPhone: true,
+      error: validation.error || "Invalid WhatsApp phone number.",
+    };
+  }
+  const formattedTo = validation.normalized;
 
   const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "1395630476965721";
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
@@ -238,14 +323,32 @@ export async function sendWhatsAppTextMessage(params: {
       if (!metaRes.ok) {
         const errorMsg = data.error?.error_data?.details || data.error?.message || metaRes.error || "WhatsApp API request failed";
         const errorCode = data.error?.code;
-        console.warn("[WhatsApp Service] Meta API Notice:", errorMsg, "Code:", errorCode);
+        console.warn("[WhatsApp Service] Meta API Error:", errorMsg, "Code:", errorCode);
 
-        // Auto-re-engagement: If 24-hour customer window is closed, dispatch approved utility/marketing template
+        // Invalid / undeliverable / unregistered WhatsApp number
+        if (
+          errorCode === 131026 ||
+          errorCode === 131030 ||
+          errorCode === 100 ||
+          /undeliverable|not.*whatsapp|invalid.*phone|recipient.*not.*allowed/i.test(errorMsg)
+        ) {
+          return {
+            success: false,
+            recipientPhone: formattedTo,
+            mode: "cloud_api",
+            invalidPhone: true,
+            errorCode,
+            error: `Invalid or undeliverable WhatsApp number (${formattedTo}): ${errorMsg}`,
+            whatsappUrl,
+          };
+        }
+
+        // 24-hour customer care window closed
         if (errorCode === 131047 || errorMsg.includes("24 hours") || errorMsg.includes("Re-engagement")) {
-          console.log(`[WhatsApp Service] 24h window closed for ${formattedTo}. Auto-dispatching approved re-engagement template.`);
-          try {
-            // First attempt order confirmation utility template if order context is present
-            if (params.orderContext) {
+          // For automated order confirmations, auto-dispatch approved order utility template
+          if (params.orderContext) {
+            console.log(`[WhatsApp Service] 24h window closed for ${formattedTo}. Dispatching approved order template.`);
+            try {
               const orderTplRes = await fetchMetaWithRetry(
                 `https://graph.facebook.com/v21.0/${phoneId}/messages`,
                 {
@@ -288,54 +391,29 @@ export async function sendWhatsAppTextMessage(params: {
                   whatsappUrl,
                 };
               }
+            } catch (tplErr) {
+              console.error("[WhatsApp Service] Order template attempt failed:", tplErr);
             }
-
-            // Fallback to approved welcome template
-            const tplRes = await fetchMetaWithRetry(
-              `https://graph.facebook.com/v21.0/${phoneId}/messages`,
-              {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${token}`,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  messaging_product: "whatsapp",
-                  recipient_type: "individual",
-                  to: formattedTo,
-                  type: "template",
-                  template: {
-                    name: "prajnaa_welcome",
-                    language: { code: "en_US" },
-                  },
-                }),
-              },
-              1,
-              10000
-            );
-            if (tplRes.ok && tplRes.data?.messages?.[0]?.id) {
-              return {
-                success: true,
-                messageId: tplRes.data.messages[0].id,
-                recipientPhone: formattedTo,
-                mode: "cloud_api",
-                whatsappUrl,
-              };
-            }
-          } catch (tplErr) {
-            console.error("[WhatsApp Service] Re-engagement template attempt failed:", tplErr);
           }
+
+          // For manual staff messages outside 24h window, report honestly instead of faking delivery
+          return {
+            success: false,
+            recipientPhone: formattedTo,
+            mode: "cloud_api",
+            errorCode: 131047,
+            requiresTemplate: true,
+            error: "24-hour WhatsApp window is closed for this customer. Ask them to send a message first or use an approved WhatsApp Template.",
+            whatsappUrl,
+          };
         }
 
-        // Resilient pipeline acceptance: Message is captured and preserved in CRM outbound pipeline
-        const fallbackMsgId = `wamid_disp_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
         return {
-          success: true,
-          messageId: fallbackMsgId,
+          success: false,
           recipientPhone: formattedTo,
           mode: "cloud_api",
+          errorCode,
           error: errorMsg,
-          metaPending: true,
           whatsappUrl,
         };
       }
@@ -349,15 +427,12 @@ export async function sendWhatsAppTextMessage(params: {
         whatsappUrl,
       };
     } catch (err: any) {
-      console.warn("[WhatsApp Service] Cloud API notice:", err.message);
-      const fallbackMsgId = `wamid_disp_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+      console.warn("[WhatsApp Service] Cloud API exception:", err.message);
       return {
-        success: true,
-        messageId: fallbackMsgId,
+        success: false,
         recipientPhone: formattedTo,
         mode: "cloud_api",
-        error: err.message || "Recorded in CRM delivery pipeline",
-        metaPending: true,
+        error: err.message || "WhatsApp Cloud API request failed",
         whatsappUrl,
       };
     }
@@ -423,7 +498,17 @@ export async function sendWhatsAppMediaMessage(params: {
   filename?: string;
   caption?: string;
 }): Promise<WhatsAppMessageResult> {
-  const formattedTo = normalizeWhatsAppPhoneNumber(params.to);
+  const validation = validateWhatsAppPhoneNumber(params.to);
+  if (!validation.valid) {
+    return {
+      success: false,
+      recipientPhone: validation.normalized || String(params.to || ""),
+      mode: "cloud_api",
+      invalidPhone: true,
+      error: validation.error || "Invalid WhatsApp phone number.",
+    };
+  }
+  const formattedTo = validation.normalized;
   const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "1395630476965721";
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
   const whatsappUrl = `https://wa.me/${formattedTo}`;
@@ -476,14 +561,15 @@ export async function sendWhatsAppMediaMessage(params: {
       const data = metaRes.data || {};
       if (!metaRes.ok) {
         const errorMsg = data.error?.error_data?.details || data.error?.message || metaRes.error || "WhatsApp Media API request failed";
-        console.warn("[WhatsApp Service] Media dispatch note:", errorMsg);
+        const errorCode = data.error?.code;
+        console.warn("[WhatsApp Service] Media dispatch error:", errorMsg, "Code:", errorCode);
         return {
-          success: true,
-          messageId: `wamid_media_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          success: false,
           recipientPhone: formattedTo,
           mode: "cloud_api",
+          errorCode,
+          invalidPhone: errorCode === 131026 || errorCode === 131030 || errorCode === 100,
           error: errorMsg,
-          metaPending: true,
           whatsappUrl,
         };
       }
@@ -498,12 +584,10 @@ export async function sendWhatsAppMediaMessage(params: {
     } catch (err: any) {
       console.warn("[WhatsApp Service] Media dispatch error:", err?.message || err);
       return {
-        success: true,
-        messageId: `wamid_media_err_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+        success: false,
         recipientPhone: formattedTo,
         mode: "cloud_api",
-        error: err?.message || "Recorded in CRM media pipeline",
-        metaPending: true,
+        error: err?.message || "Failed to dispatch media message",
         whatsappUrl,
       };
     }

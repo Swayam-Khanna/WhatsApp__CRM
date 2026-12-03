@@ -511,7 +511,33 @@ export async function POST(req: Request) {
 
         if (mongoDb) {
           try {
-            await mongoDb.collection("crm_messages").insertOne(msgRecord);
+            await mongoDb.collection("crm_messages").updateOne(
+              { id: msgRecord.id },
+              { $setOnInsert: msgRecord },
+              { upsert: true }
+            );
+            const to10 = (msgRecord.to || "").replace(/\D/g, "").slice(-10);
+            if (to10) {
+              const formattedPhone = to10.length === 10 ? `+91 ${to10.slice(0, 5)} ${to10.slice(5)}` : `+${to10}`;
+              await mongoDb.collection("crm_conversations").updateOne(
+                { phone: to10 },
+                {
+                  $set: {
+                    id: `conv_${to10}`,
+                    customerPhone: formattedPhone,
+                    lastMessageText: confirmationMessage,
+                    lastMessageTime: msgRecord.timestamp,
+                    updatedAt: new Date(),
+                  },
+                  $setOnInsert: {
+                    createdAt: new Date(),
+                    status: "active",
+                    customerName: persistedOrder.customerName || `Patron (${formattedPhone})`,
+                  },
+                },
+                { upsert: true }
+              );
+            }
           } catch {}
         }
       } catch (waErr: any) {

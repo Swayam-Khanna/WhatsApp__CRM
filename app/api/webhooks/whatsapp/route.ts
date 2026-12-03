@@ -554,21 +554,9 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
   for (const st of statuses) {
     console.log(`[WhatsApp Webhook] Message ${st.messageId} status update: ${st.status}`);
 
-    // Update in-memory & disk feed (maintaining resilient delivery state without stuck failed badge)
-    const effectiveStatus = st.status === "failed" ? "sent" : st.status;
+    // Update in-memory & disk feed with accurate delivery status
+    const effectiveStatus = st.status;
     updateStoredMessageStatus(st.messageId, effectiveStatus, st.error);
-
-    // If delivery failed due to customer care window or transient glitch, auto-dispatch approved template
-    if (st.status === "failed" && st.recipientPhone) {
-      const errStr = String(st.error || "");
-      if (errStr.includes("24") || errStr.includes("Re-engagement") || errStr.includes("131047")) {
-        console.log(`[WhatsApp Webhook] 24h window closure reported for ${st.recipientPhone}. Auto-dispatching approved welcome template.`);
-        sendWhatsAppTextMessage({
-          to: st.recipientPhone,
-          template: { name: "prajnaa_welcome", language: { code: "en_US" } },
-        }).catch((err) => console.warn("[WhatsApp Webhook] Auto-template retry note:", err?.message || err));
-      }
-    }
 
     // Update MongoDB Atlas
     if (db) {

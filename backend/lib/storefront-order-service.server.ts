@@ -910,7 +910,33 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
 
       try {
         if (db) {
-          await db.collection("crm_messages").insertOne(msgRecord);
+          await db.collection("crm_messages").updateOne(
+            { id: msgRecord.id },
+            { $setOnInsert: msgRecord },
+            { upsert: true }
+          );
+          const to10 = (targetRecipientPhone || "").replace(/\D/g, "").slice(-10);
+          if (to10) {
+            const formattedPhone = to10.length === 10 ? `+91 ${to10.slice(0, 5)} ${to10.slice(5)}` : `+${to10}`;
+            await db.collection("crm_conversations").updateOne(
+              { phone: to10 },
+              {
+                $set: {
+                  id: `conv_${to10}`,
+                  customerPhone: formattedPhone,
+                  lastMessageText: messageText,
+                  lastMessageTime: msgRecord.timestamp,
+                  updatedAt: new Date(),
+                },
+                $setOnInsert: {
+                  createdAt: new Date(),
+                  status: "active",
+                  customerName: customerName || `Patron (${formattedPhone})`,
+                },
+              },
+              { upsert: true }
+            );
+          }
         }
       } catch {}
 

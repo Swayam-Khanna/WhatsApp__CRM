@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server.js";
 import {
   sendWhatsAppTextMessage,
   sendWhatsAppMediaMessage,
+  validateWhatsAppPhoneNumber,
   getWhatsAppIntegrationStatus,
   runPeriodicMetaWebhookAudit,
 } from "../../../../backend/lib/whatsapp.server.ts";
@@ -17,6 +18,7 @@ import { desc, or, ilike, eq } from "drizzle-orm";
 import { getDatabase } from "../../../../lib/mongodb.ts";
 import {
   getStoredMessages,
+  getStoredOrders,
   saveStoredMessage,
   markMessageSent,
   getDeletedContacts,
@@ -120,6 +122,55 @@ export async function GET(req: NextRequest) {
           .sort({ createdAt: -1, timestamp: -1 })
           .limit(100)
           .toArray();
+
+        // Self-healing: Ensure sent order confirmations from crm_orders (e.g. WhatsApp Order)
+        // always appear in CRM Inbox even if crm_messages insert was missed on an older deploy
+        try {
+          const ordQuery: any = { "whatsappConfirmation.sent": true };
+          if (cleanPhone) {
+            ordQuery.customerPhone = { $regex: cleanPhone };
+          }
+          const confirmedOrders = await mongoDb
+            .collection("crm_orders")
+            .find(ordQuery)
+            .sort({ createdAt: -1 })
+            .limit(50)
+            .toArray();
+
+          const existingMsgIds = new Set(dbMessages.map((m: any) => m.id).filter(Boolean));
+          for (const ord of confirmedOrders) {
+            const wc = ord.whatsappConfirmation;
+            if (!wc?.messageId || existingMsgIds.has(wc.messageId)) continue;
+            let decodedText = "";
+            if (wc.whatsappUrl) {
+              try {
+                const u = new URL(wc.whatsappUrl);
+                decodedText = u.searchParams.get("text") || "";
+              } catch {}
+            }
+            if (!decodedText) {
+              decodedText = `Namaste ${ord.customerName || "Customer"} ji! 🙏 Your Prajnaa Market order #${ord.orderNumber || ord.id} has been received.`;
+            }
+            const reconstructed = {
+              id: wc.messageId,
+              direction: "outbound",
+              sender: "business",
+              from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
+              to: wc.recipient || (ord.customerPhone || "").replace(/\D/g, ""),
+              customerName: ord.customerName || "Customer",
+              text: decodedText,
+              timestamp: wc.sentAt || ord.createdAt || new Date().toISOString(),
+              status: "sent",
+              orderNumber: ord.orderNumber || ord.id,
+              type: "order_confirmation",
+              mode: wc.mode || "cloud_api",
+              whatsappUrl: wc.whatsappUrl || null,
+              createdAt: wc.sentAt || ord.createdAt || new Date().toISOString(),
+            };
+            dbMessages.push(reconstructed);
+            existingMsgIds.add(wc.messageId);
+          }
+        } catch {}
       }
     } catch (mongoErr) {
       // In PostgreSQL-first or file-first deployments, MongoDB timeout/skip is handled gracefully
@@ -203,10 +254,6 @@ export async function GET(req: NextRequest) {
     const cleanOrigin = isLocalEnv ? `http://${hostHeader || "127.0.0.1:3000"}` : `https://${hostHeader || "crm.prajnaa.in"}`;
 
     const cleanedMsgs = uniqueMsgs.map((m: any) => {
-      // Auto-heal failed status to ensure inbox stays clean and resilient
-      if (m.status === "failed") {
-        m = { ...m, status: "sent", error: undefined };
-      }
       if (typeof m.text === "string" && (m.text.includes("/catalogue") || m.text.includes("/customer") || m.text.includes("/catalog"))) {
         const cleanedText = m.text
           .replace(/https?:\/\/[^\s]+https?:\/\/[^\s]*\/(?:catalogue|customer|catalog)([^\s]*)/gi, `${cleanOrigin}/catalogue$1`)
@@ -474,7 +521,19 @@ export async function POST(req: NextRequest) {
     }
 
     // SCENARIO B: Outbound Staff / Business Message
-    const cleanTo = (to || "").replace(/\D/g, "");
+    const phoneCheck = validateWhatsAppPhoneNumber(to);
+    if (!phoneCheck.valid) {
+      return NextResponse.json(
+        {
+          success: false,
+          invalidPhone: true,
+          error: phoneCheck.error || `Invalid phone number "${to}". Message was NOT sent.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const cleanTo = phoneCheck.normalized;
 
     // Resurrect contact if staff sends an outbound message
     if (cleanTo) {
@@ -525,7 +584,7 @@ export async function POST(req: NextRequest) {
     const isMedia = type && type !== "text" && (mediaUrl || mediaId);
     if (isMedia) {
       result = await sendWhatsAppMediaMessage({
-        to,
+        to: cleanTo,
         type: type as any,
         mediaId,
         mediaUrl,
@@ -533,10 +592,24 @@ export async function POST(req: NextRequest) {
         caption: text,
       });
     } else {
-      result = await sendWhatsAppTextMessage({ to, text, template });
+      result = await sendWhatsAppTextMessage({ to: cleanTo, text, template });
     }
 
-    recordOutboundDispatch(cleanTo, text || (template ? template.name : ""), result.messageId);
+    if (!result.success && result.invalidPhone) {
+      return NextResponse.json(
+        {
+          success: false,
+          invalidPhone: true,
+          error: result.error || `Invalid or undeliverable phone number "${to}". Message was NOT sent.`,
+          result,
+        },
+        { status: 400 }
+      );
+    }
+
+    if (result.success) {
+      recordOutboundDispatch(cleanTo, text || (template ? template.name : ""), result.messageId);
+    }
 
     const messageRecord = {
       id: result.messageId || `msg_${Date.now()}`,
@@ -552,7 +625,7 @@ export async function POST(req: NextRequest) {
       mimeType: mimeType || null,
       filename: filename || null,
       timestamp: new Date().toISOString(),
-      status: "sent",
+      status: result.success ? "sent" : "failed",
       error: result.error || undefined,
       customerId,
       orderNumber,
@@ -561,8 +634,8 @@ export async function POST(req: NextRequest) {
       createdAt: new Date().toISOString(),
     };
 
-    // If retrying a previous failed message, mark the original record as sent and clear errors across all tiers
-    if (body.originalFailedId) {
+    // If retrying a previous failed message, mark the original record as sent only when retry succeeded
+    if (body.originalFailedId && result.success) {
       markMessageSent(body.originalFailedId, result.messageId);
       if (isPostgresAvailable()) {
         try {
@@ -599,7 +672,7 @@ export async function POST(req: NextRequest) {
             mediaId: messageRecord.mediaId || null,
             mimeType: messageRecord.mimeType || null,
             timestamp: new Date(messageRecord.timestamp),
-            status: "sent",
+            status: messageRecord.status,
             customerId: customerId || null,
             orderNumber: orderNumber || null,
             mode: result.mode,
@@ -649,16 +722,21 @@ export async function POST(req: NextRequest) {
 
     invalidateMessagesCache();
 
-    return NextResponse.json({
-      success: true,
-      result: {
-        ...result,
-        success: true,
-        messageId: result.messageId || messageRecord.id,
+    return NextResponse.json(
+      {
+        success: Boolean(result.success),
+        error: result.error || undefined,
+        errorCode: result.errorCode || undefined,
+        requiresTemplate: result.requiresTemplate || undefined,
+        result: {
+          ...result,
+          messageId: result.messageId || messageRecord.id,
+        },
+        messageRecord,
+        storage: "persistent_universal",
       },
-      messageRecord,
-      storage: "persistent_universal",
-    });
+      { status: result.success ? 200 : 502 }
+    );
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Failed to send WhatsApp message" }, { status: 500 });
   }

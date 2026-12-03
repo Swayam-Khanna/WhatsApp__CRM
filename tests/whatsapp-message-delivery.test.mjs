@@ -139,4 +139,31 @@ test("WhatsApp Message Delivery & Status Tracking Test Suite", async (t) => {
     assert.equal(data.messageRecord.status, "sent", "Initial message status is sent");
     assert.equal(data.messageRecord.to, "917018490629", "Recipient is normalized");
   });
+
+  await t.test("7. Invalid phone numbers are rejected before sending any WhatsApp message", async () => {
+    const { validateWhatsAppPhoneNumber, sendWhatsAppTextMessage } = await import("../backend/lib/whatsapp.server.ts");
+    const { POST: sendCrmMessage } = await import("../app/api/crm/messages/route.ts");
+
+    assert.equal(validateWhatsAppPhoneNumber("12345").valid, false);
+    assert.equal(validateWhatsAppPhoneNumber("9999999999").valid, false);
+    assert.equal(validateWhatsAppPhoneNumber("1234567890").valid, false);
+    assert.equal(validateWhatsAppPhoneNumber("5551234567").valid, false);
+    assert.equal(validateWhatsAppPhoneNumber("7018490629").valid, true);
+    assert.equal(validateWhatsAppPhoneNumber("+91 81257 50297").valid, true);
+
+    const blockedRes = await sendWhatsAppTextMessage({ to: "12345", text: "Hello" });
+    assert.equal(blockedRes.success, false);
+    assert.equal(blockedRes.invalidPhone, true);
+
+    const apiReq = new Request("http://localhost:3000/api/crm/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ to: "9999999999", text: "Should not send" }),
+    });
+    const apiRes = await sendCrmMessage(apiReq);
+    const apiData = await apiRes.json();
+    assert.equal(apiRes.status, 400);
+    assert.equal(apiData.success, false);
+    assert.equal(apiData.invalidPhone, true);
+  });
 });

@@ -3512,8 +3512,34 @@ export default function PrajnaaMasterCrmApp() {
 
     setInputMessage("");
 
-    // Dispatch via server WhatsApp pipeline with auto-retry
+    // Dispatch via server WhatsApp pipeline with validation & honest error reporting
     if (currentCustomer?.phone) {
+      const digitsOnly = String(currentCustomer.phone).replace(/\D/g, "");
+      const phone10 = digitsOnly.slice(-10);
+      const isValidClientPhone =
+        digitsOnly.length >= 10 &&
+        digitsOnly.length <= 15 &&
+        !/^(\d)\1{9}$/.test(phone10) &&
+        phone10 !== "1234567890" &&
+        phone10 !== "0123456789" &&
+        (!digitsOnly.startsWith("91") || (digitsOnly.length === 12 && /^[6-9]\d{9}$/.test(phone10))) &&
+        (digitsOnly.length !== 10 || /^[6-9]\d{9}$/.test(phone10));
+
+      if (!isValidClientPhone) {
+        const invalidErr = `Invalid phone number (${currentCustomer.phone}). Message was NOT sent.`;
+        toast.error(invalidErr);
+        setMessagesMap((prev) => {
+          const updated: Record<string, Message[]> = {};
+          for (const [key, list] of Object.entries(prev)) {
+            updated[key] = (list || []).map((m) =>
+              m.id === tempId ? { ...m, status: "failed", error: invalidErr } : m
+            );
+          }
+          return updated;
+        });
+        return;
+      }
+
       const sendToWhatsApp = (attempt = 1) => {
         fetch("/api/crm/messages", {
           method: "POST",
@@ -3541,36 +3567,40 @@ export default function PrajnaaMasterCrmApp() {
                 }
                 return updated;
               });
-            } else if (attempt <= 2) {
-              // Seamless background retry on transient network glitch
-              setTimeout(() => sendToWhatsApp(attempt + 1), 600);
-            } else {
-              toast.success("WhatsApp message dispatched!");
+            } else if (
+              res.status === 400 ||
+              data?.invalidPhone ||
+              data?.requiresTemplate ||
+              data?.errorCode === 131047 ||
+              attempt > 2
+            ) {
+              const errMsg = data?.error || "Failed to deliver WhatsApp message.";
+              toast.error(errMsg);
               setMessagesMap((prev) => {
                 const updated: Record<string, Message[]> = {};
                 for (const [key, list] of Object.entries(prev)) {
                   updated[key] = (list || []).map((m) =>
-                    m.id === tempId || (m.text === messageText && m.sender === "business")
-                      ? { ...m, status: "sent", error: undefined }
-                      : m
+                    m.id === tempId ? { ...m, status: "failed", error: errMsg } : m
                   );
                 }
                 return updated;
               });
+            } else {
+              // Seamless background retry on transient 5xx/network glitch
+              setTimeout(() => sendToWhatsApp(attempt + 1), 600);
             }
           })
           .catch((err) => {
             if (attempt <= 2) {
               setTimeout(() => sendToWhatsApp(attempt + 1), 600);
             } else {
-              toast.success("WhatsApp message saved in CRM feed!");
+              const errMsg = err?.message || "Network error while sending WhatsApp message.";
+              toast.error(errMsg);
               setMessagesMap((prev) => {
                 const updated: Record<string, Message[]> = {};
                 for (const [key, list] of Object.entries(prev)) {
                   updated[key] = (list || []).map((m) =>
-                    m.id === tempId || (m.text === messageText && m.sender === "business")
-                      ? { ...m, status: "sent", error: undefined }
-                      : m
+                    m.id === tempId ? { ...m, status: "failed", error: errMsg } : m
                   );
                 }
                 return updated;
