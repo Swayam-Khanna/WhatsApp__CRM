@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server.js";
 import {
   sendWhatsAppTextMessage,
   sendWhatsAppMediaMessage,
+  sendWhatsAppPaymentQr,
   validateWhatsAppPhoneNumber,
   getWhatsAppIntegrationStatus,
   runPeriodicMetaWebhookAudit,
@@ -314,7 +315,7 @@ export async function POST(req: NextRequest) {
       template,
     } = body;
 
-    if (!to || (!text && !mediaUrl && !mediaId && !template)) {
+    if (!to || (!text && !mediaUrl && !mediaId && !template && type !== "payment_qr")) {
       return NextResponse.json({ error: "Recipient phone 'to' and message content are required" }, { status: 400 });
     }
 
@@ -364,6 +365,7 @@ export async function POST(req: NextRequest) {
             replyText: aiResult.replyText,
             shouldSend: true,
             updatedCustomerName: customerName,
+            sendPaymentQr: aiResult.sendPaymentQr,
           };
         }
       } catch (aiErr) {
@@ -439,7 +441,15 @@ export async function POST(req: NextRequest) {
       let autoReplyRecord: any = null;
       if (claim.claimed && botResult && botResult.shouldSend && botResult.replyText) {
         const autoReplyText = botResult.replyText;
-        const replyResult = await sendWhatsAppTextMessage({ to: customerPhoneTarget, text: autoReplyText });
+        const replyResult = botResult.sendPaymentQr
+          ? await sendWhatsAppPaymentQr({
+              to: customerPhoneTarget,
+              customerName: resolvedName,
+              orderNumber: botResult.sendPaymentQr.orderNumber || orderNumber,
+              amountInr: botResult.sendPaymentQr.amountInr,
+              customCaption: autoReplyText,
+            })
+          : await sendWhatsAppTextMessage({ to: customerPhoneTarget, text: autoReplyText });
 
         if (replyResult.success) {
           await markMessageReplySent(msgId, {
@@ -581,8 +591,16 @@ export async function POST(req: NextRequest) {
     }
 
     let result: any;
-    const isMedia = type && type !== "text" && (mediaUrl || mediaId);
-    if (isMedia) {
+    const isMedia = type && type !== "text" && type !== "payment_qr" && (mediaUrl || mediaId);
+    if (type === "payment_qr") {
+      result = await sendWhatsAppPaymentQr({
+        to: cleanTo,
+        customerName: customerName || undefined,
+        orderNumber: orderNumber || undefined,
+        amountInr: Number(body.amountInr || 0) || undefined,
+        customCaption: text || undefined,
+      });
+    } else if (isMedia) {
       result = await sendWhatsAppMediaMessage({
         to: cleanTo,
         type: type as any,

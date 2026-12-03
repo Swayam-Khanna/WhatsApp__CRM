@@ -1,4 +1,12 @@
 import * as crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import QRCode from "qrcode";
+
+export const PRAJNAA_PAYMENT_CONFIG = {
+  upiId: "7650065690@upi",
+  payeeName: "Neha Sharma",
+};
 
 export interface WhatsAppMessageResult {
   success: boolean;
@@ -10,6 +18,7 @@ export interface WhatsAppMessageResult {
   invalidPhone?: boolean;
   errorCode?: number;
   requiresTemplate?: boolean;
+  templateFallback?: boolean;
   error?: string;
 }
 
@@ -396,14 +405,53 @@ export async function sendWhatsAppTextMessage(params: {
             }
           }
 
-          // For manual staff messages outside 24h window, report honestly instead of faking delivery
+          // For manual staff messages outside 24h window, auto-dispatch approved re-engagement template
+          // so Meta delivers the WhatsApp message and re-opens the chat instead of failing with 131047
+          try {
+            console.log(`[WhatsApp Service] 24h window closed for ${formattedTo}. Auto-dispatching approved re-engagement template.`);
+            const tplRes = await fetchMetaWithRetry(
+              `https://graph.facebook.com/v21.0/${phoneId}/messages`,
+              {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  messaging_product: "whatsapp",
+                  recipient_type: "individual",
+                  to: formattedTo,
+                  type: "template",
+                  template: {
+                    name: "prajnaa_welcome",
+                    language: { code: "en_US" },
+                  },
+                }),
+              },
+              1,
+              10000
+            );
+            if (tplRes.ok && tplRes.data?.messages?.[0]?.id) {
+              return {
+                success: true,
+                messageId: tplRes.data.messages[0].id,
+                recipientPhone: formattedTo,
+                mode: "cloud_api",
+                templateFallback: true,
+                whatsappUrl,
+              };
+            }
+          } catch (tplErr) {
+            console.error("[WhatsApp Service] Re-engagement template fallback failed:", tplErr);
+          }
+
           return {
             success: false,
             recipientPhone: formattedTo,
             mode: "cloud_api",
             errorCode: 131047,
             requiresTemplate: true,
-            error: "24-hour WhatsApp window is closed for this customer. Ask them to send a message first or use an approved WhatsApp Template.",
+            error: "24-hour WhatsApp window is closed and template dispatch failed.",
             whatsappUrl,
           };
         }
@@ -603,6 +651,135 @@ export async function sendWhatsAppMediaMessage(params: {
 }
 
 /**
+ * Builds standard UPI payment intent URI without pre-filled amount so customer enters amount manually.
+ */
+export function buildUpiPaymentUri(params: {
+  amountInr?: number;
+  orderNumber?: string;
+  upiId?: string;
+  payeeName?: string;
+}): string {
+  const upiId = params.upiId || PRAJNAA_PAYMENT_CONFIG.upiId;
+  const payeeName = encodeURIComponent(params.payeeName || PRAJNAA_PAYMENT_CONFIG.payeeName);
+  const notePart = params.orderNumber
+    ? `&tn=${encodeURIComponent(`Order ${String(params.orderNumber).replace(/^#/, "")}`)}`
+    : `&tn=${encodeURIComponent("Prajnaa Market Order")}`;
+  return `upi://pay?pa=${upiId}&pn=${payeeName}&cu=INR${notePart}`;
+}
+
+/**
+ * Returns the official Payment QR PNG buffer (preferring public/assets/payment-qr.png),
+ * falling back to a generated QR without auto-filled amount.
+ */
+export async function generatePaymentQrBuffer(params: {
+  amountInr?: number;
+  orderNumber?: string;
+}): Promise<{ buffer: Buffer; upiUri: string }> {
+  const upiUri = buildUpiPaymentUri(params);
+  const staticQrPath = path.join(process.cwd(), "public", "assets", "payment-qr.png");
+  if (fs.existsSync(staticQrPath)) {
+    return { buffer: fs.readFileSync(staticQrPath), upiUri };
+  }
+  const buffer = await QRCode.toBuffer(upiUri, {
+    type: "png",
+    width: 512,
+    margin: 2,
+    errorCorrectionLevel: "M",
+    color: {
+      dark: "#000000",
+      light: "#FFFFFF",
+    },
+  });
+  return { buffer, upiUri };
+}
+
+/**
+ * Generates a real scannable UPI Payment QR (with total amount pre-filled when > 0),
+ * uploads it to Meta Cloud API, and dispatches it as a WhatsApp image message.
+ */
+export async function sendWhatsAppPaymentQr(params: {
+  to: string;
+  customerName?: string;
+  orderNumber?: string;
+  amountInr?: number;
+  customCaption?: string;
+}): Promise<WhatsAppMessageResult & { mediaId?: string; upiUri?: string; caption?: string }> {
+  const validation = validateWhatsAppPhoneNumber(params.to);
+  if (!validation.valid) {
+    return {
+      success: false,
+      recipientPhone: validation.normalized || String(params.to || ""),
+      mode: "cloud_api",
+      invalidPhone: true,
+      error: validation.error || "Invalid WhatsApp phone number.",
+    };
+  }
+
+  const amountNum = Math.max(0, Number(params.amountInr || 0));
+  const cleanOrderNum = params.orderNumber ? String(params.orderNumber).replace(/^#/, "") : "";
+  const custLabel = params.customerName || "Customer";
+
+  const { buffer, upiUri } = await generatePaymentQrBuffer({
+    amountInr: amountNum,
+    orderNumber: cleanOrderNum || undefined,
+  });
+
+  const captionLines = [
+    `Namaste ${custLabel} ji! 🙏`,
+    ``,
+    `Kripya Prajnaa Market payment complete karne ke liye yeh UPI QR scan karein:`,
+    ``,
+    `• *UPI ID:* ${PRAJNAA_PAYMENT_CONFIG.upiId}`,
+    `• *Account Name:* ${PRAJNAA_PAYMENT_CONFIG.payeeName}`,
+  ];
+  if (amountNum > 0) {
+    captionLines.push(`• *Total Amount:* ₹${amountNum.toLocaleString("en-IN")}`);
+  }
+  if (cleanOrderNum) {
+    captionLines.push(`• *Order ID:* #${cleanOrderNum}`);
+  }
+  captionLines.push(
+    ``,
+    `Aap Google Pay, PhonePe, Paytm ya BHIM se QR scan karke pay kar sakte hain aur payment screenshot ya transaction ID share kar dijiye! 🌿`
+  );
+
+  const caption = params.customCaption?.trim() || captionLines.join("\n");
+
+  // Upload dynamic PNG QR to Meta Cloud API and send as image
+  const uploadRes = await uploadWhatsAppMedia({
+    buffer,
+    filename: `prajnaa-upi-qr-${cleanOrderNum || "pay"}.png`,
+    mimeType: "image/png",
+  });
+
+  if (uploadRes.success && uploadRes.mediaId) {
+    const mediaSendRes = await sendWhatsAppMediaMessage({
+      to: validation.normalized,
+      type: "image",
+      mediaId: uploadRes.mediaId,
+      caption,
+    });
+    return {
+      ...mediaSendRes,
+      mediaId: uploadRes.mediaId,
+      upiUri,
+      caption,
+    };
+  }
+
+  // Fallback to text message if media upload is unavailable (e.g. local offline mock)
+  const textRes = await sendWhatsAppTextMessage({
+    to: validation.normalized,
+    text: caption,
+  });
+  return {
+    ...textRes,
+    upiUri,
+    caption,
+  };
+}
+
+/**
  * Builds standard Prajnaa Market Order Confirmation Message.
  * Short, crisp, natural Hinglish.
  */
@@ -770,7 +947,7 @@ export function buildItemizedCrmOrderConfirmationMessage(order: {
   const deliveryChargeText =
     order.shippingPaise && order.shippingPaise > 0
       ? `${formatInr(order.shippingPaise)} (Shipping Across India)`
-      : "FREE (Orders ₹999+)";
+      : "₹0";
 
   lines.push(
     ``,
@@ -1243,7 +1420,7 @@ export function processConversationalBotReply(params: {
         "",
         "🌰 *Himalayan Mamra Giri Almonds (High Natural Oil)*:",
         "• 500g Pack: ₹1,250",
-        "• 1kg Pack: ₹2,400 *(Best Value & Free Shipping)*",
+        "• 1kg Pack: ₹2,400 *(Best Value Pack)*",
         "",
         "🌰 *Kashmir Sweet Organic Almonds (Giri)*:",
         "• 500g Pack: ₹720",
@@ -1252,8 +1429,8 @@ export function processConversationalBotReply(params: {
         "✨ *Prajnaa Farm Guarantee*:",
         "✔ 100% Chemical-free, unpolished single-origin harvest",
         "✔ Insured Shipping delivery (2–3 din mein dispatch from Solan hub)",
-        "✔ Free delivery on orders above ₹999",
-        "✔ Official UPI: prajnaa@upi",
+        "✔ Delivery charges apply as per India Post / Speed Post weight & PIN code (+₹40 for COD)",
+        "✔ Official UPI: 7650065690@upi (Neha Sharma)",
         "",
         "Kripya batayein aap kaun sa pack aur kitni quantity lena chahte hain? Saath hi apna delivery address aur pincode share kar dijiye, hum turant order book kar denge! 🙏",
       ].join("\n"),

@@ -123,11 +123,11 @@ export async function calculateBackendOrder(
       shippingCost = shippingQuote.shippingCost;
     } catch (e: any) {
       console.error("[Backend Tax Calculator] Shipping quote calculation error:", e);
-      // Fallback shipping rate: free above 999, else 49
-      shippingCost = subtotal > 999 ? 0 : 49;
+      // Fallback shipping rate
+      shippingCost = subtotal === 0 ? 0 : 49;
     }
   } else {
-    shippingCost = subtotal > 999 ? 0 : 49;
+    shippingCost = subtotal === 0 ? 0 : 49;
   }
 
   // 3. Gateway Fee calculations

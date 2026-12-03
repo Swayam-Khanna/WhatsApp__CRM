@@ -39,43 +39,43 @@ export const INDIA_POST_SLABS = [
 ];
 
 export const SPEED_POST_SLABS = [
-  { weight_upto_gm: 500,   local: 34,   within_state: 90,   zone_metro: 96,   other_states: 106 },
-  { weight_upto_gm: 1000,  local: 56,   within_state: 119,  zone_metro: 161,  other_states: 169 },
-  { weight_upto_gm: 1500,  local: 70,   within_state: 154,  zone_metro: 214,  other_states: 270 },
-  { weight_upto_gm: 2000,  local: 103,  within_state: 210,  zone_metro: 300,  other_states: 377 },
-  { weight_upto_gm: 3000,  local: 136,  within_state: 287,  zone_metro: 419,  other_states: 532 },
-  { weight_upto_gm: 4000,  local: 171,  within_state: 352,  zone_metro: 521,  other_states: 660 },
-  { weight_upto_gm: 5000,  local: 206,  within_state: 425,  zone_metro: 637,  other_states: 810 },
-  { weight_upto_gm: 6000,  local: 247,  within_state: 497,  zone_metro: 748,  other_states: 952 },
-  { weight_upto_gm: 7000,  local: 288,  within_state: 567,  zone_metro: 861,  other_states: 1092 },
-  { weight_upto_gm: 8000,  local: 329,  within_state: 639,  zone_metro: 972,  other_states: 1234 },
-  { weight_upto_gm: 9000,  local: 370,  within_state: 709,  zone_metro: 1085, other_states: 1376 },
-  { weight_upto_gm: 10000, local: 411,  within_state: 779,  zone_metro: 1196, other_states: 1518 },
-  { weight_upto_gm: 11000, local: 454,  within_state: 851,  zone_metro: 1309, other_states: 1660 },
-  { weight_upto_gm: 12000, local: 495,  within_state: 921,  zone_metro: 1420, other_states: 1800 },
-  { weight_upto_gm: 13000, local: 536,  within_state: 993,  zone_metro: 1533, other_states: 1942 },
-  { weight_upto_gm: 14000, local: 577,  within_state: 1063, zone_metro: 1644, other_states: 2084 },
-  { weight_upto_gm: 15000, local: 618,  within_state: 1133, zone_metro: 1757, other_states: 2226 },
-  { weight_upto_gm: 16000, local: 659,  within_state: 1205, zone_metro: 1870, other_states: 2368 },
-  { weight_upto_gm: 17000, local: 700,  within_state: 1275, zone_metro: 1981, other_states: 2508 },
-  { weight_upto_gm: 18000, local: 743,  within_state: 1347, zone_metro: 2094, other_states: 2650 },
-  { weight_upto_gm: 19000, local: 784,  within_state: 1417, zone_metro: 2205, other_states: 2792 },
-  { weight_upto_gm: 20000, local: 825,  within_state: 1487, zone_metro: 2318, other_states: 2934 },
-  { weight_upto_gm: 21000, local: 866,  within_state: 1559, zone_metro: 2429, other_states: 3076 },
-  { weight_upto_gm: 22000, local: 907,  within_state: 1629, zone_metro: 2542, other_states: 3216 },
-  { weight_upto_gm: 23000, local: 948,  within_state: 1701, zone_metro: 2653, other_states: 3358 },
-  { weight_upto_gm: 24000, local: 991,  within_state: 1771, zone_metro: 2766, other_states: 3500 },
-  { weight_upto_gm: 25000, local: 1032, within_state: 1841, zone_metro: 2879, other_states: 3642 },
-  { weight_upto_gm: 26000, local: 1073, within_state: 1913, zone_metro: 2990, other_states: 3784 },
-  { weight_upto_gm: 27000, local: 1114, within_state: 1983, zone_metro: 3103, other_states: 3924 },
-  { weight_upto_gm: 28000, local: 1155, within_state: 2055, zone_metro: 3214, other_states: 4066 },
-  { weight_upto_gm: 29000, local: 1196, within_state: 2125, zone_metro: 3327, other_states: 4208 },
-  { weight_upto_gm: 30000, local: 1237, within_state: 2195, zone_metro: 3438, other_states: 4350 },
-  { weight_upto_gm: 31000, local: 1280, within_state: 2267, zone_metro: 3551, other_states: 4492 },
-  { weight_upto_gm: 32000, local: 1321, within_state: 2337, zone_metro: 3662, other_states: 4632 },
-  { weight_upto_gm: 33000, local: 1362, within_state: 2409, zone_metro: 3775, other_states: 4774 },
-  { weight_upto_gm: 34000, local: 1403, within_state: 2479, zone_metro: 3886, other_states: 4916 },
-  { weight_upto_gm: 35000, local: 1444, within_state: 2549, zone_metro: 3999, other_states: 5058 }
+  { weight_upto_gm: 500,   local: 34,  within_state: 42,   zone_metro: 48,   other_states: 55 },
+  { weight_upto_gm: 1000,  local: 37,  within_state: 57,   zone_metro: 77,   other_states: 83 },
+  { weight_upto_gm: 1500,  local: 42,  within_state: 76,   zone_metro: 130,  other_states: 178 },
+  { weight_upto_gm: 2000,  local: 53,  within_state: 105,  zone_metro: 166,  other_states: 224 },
+  { weight_upto_gm: 3000,  local: 67,  within_state: 131,  zone_metro: 224,  other_states: 296 },
+  { weight_upto_gm: 4000,  local: 81,  within_state: 157,  zone_metro: 277,  other_states: 359 },
+  { weight_upto_gm: 5000,  local: 95,  within_state: 184,  zone_metro: 325,  other_states: 414 },
+  { weight_upto_gm: 6000,  local: 114, within_state: 213,  zone_metro: 395,  other_states: 489 },
+  { weight_upto_gm: 7000,  local: 131, within_state: 244,  zone_metro: 467,  other_states: 566 },
+  { weight_upto_gm: 8000,  local: 148, within_state: 273,  zone_metro: 537,  other_states: 643 },
+  { weight_upto_gm: 9000,  local: 167, within_state: 302,  zone_metro: 607,  other_states: 720 },
+  { weight_upto_gm: 10000, local: 184, within_state: 331,  zone_metro: 679,  other_states: 797 },
+  { weight_upto_gm: 11000, local: 201, within_state: 362,  zone_metro: 749,  other_states: 874 },
+  { weight_upto_gm: 12000, local: 220, within_state: 391,  zone_metro: 821,  other_states: 949 },
+  { weight_upto_gm: 13000, local: 237, within_state: 420,  zone_metro: 891,  other_states: 1026 },
+  { weight_upto_gm: 14000, local: 254, within_state: 449,  zone_metro: 961,  other_states: 1103 },
+  { weight_upto_gm: 15000, local: 273, within_state: 480,  zone_metro: 1033, other_states: 1180 },
+  { weight_upto_gm: 16000, local: 290, within_state: 509,  zone_metro: 1103, other_states: 1257 },
+  { weight_upto_gm: 17000, local: 307, within_state: 538,  zone_metro: 1175, other_states: 1334 },
+  { weight_upto_gm: 18000, local: 326, within_state: 567,  zone_metro: 1245, other_states: 1411 },
+  { weight_upto_gm: 19000, local: 343, within_state: 598,  zone_metro: 1315, other_states: 1486 },
+  { weight_upto_gm: 20000, local: 362, within_state: 627,  zone_metro: 1387, other_states: 1563 },
+  { weight_upto_gm: 21000, local: 379, within_state: 656,  zone_metro: 1457, other_states: 1640 },
+  { weight_upto_gm: 22000, local: 396, within_state: 685,  zone_metro: 1529, other_states: 1717 },
+  { weight_upto_gm: 23000, local: 415, within_state: 716,  zone_metro: 1599, other_states: 1794 },
+  { weight_upto_gm: 24000, local: 432, within_state: 745,  zone_metro: 1669, other_states: 1871 },
+  { weight_upto_gm: 25000, local: 449, within_state: 774,  zone_metro: 1741, other_states: 1948 },
+  { weight_upto_gm: 26000, local: 468, within_state: 803,  zone_metro: 1811, other_states: 2023 },
+  { weight_upto_gm: 27000, local: 485, within_state: 834,  zone_metro: 1883, other_states: 2100 },
+  { weight_upto_gm: 28000, local: 502, within_state: 863,  zone_metro: 1953, other_states: 2177 },
+  { weight_upto_gm: 29000, local: 521, within_state: 892,  zone_metro: 2023, other_states: 2254 },
+  { weight_upto_gm: 30000, local: 538, within_state: 921,  zone_metro: 2095, other_states: 2331 },
+  { weight_upto_gm: 31000, local: 555, within_state: 952,  zone_metro: 2165, other_states: 2408 },
+  { weight_upto_gm: 32000, local: 574, within_state: 981,  zone_metro: 2237, other_states: 2483 },
+  { weight_upto_gm: 33000, local: 591, within_state: 1010, zone_metro: 2307, other_states: 2560 },
+  { weight_upto_gm: 34000, local: 608, within_state: 1039, zone_metro: 2377, other_states: 2637 },
+  { weight_upto_gm: 35000, local: 627, within_state: 1070, zone_metro: 2449, other_states: 2714 }
 ];
 
 export const LAST_MILE_RATES = [
@@ -147,7 +147,7 @@ export interface ShippingCalculationBreakdown {
   error?: string;
 }
 
-export const RATE_CHART_VERSION = "2026.11-india-post-official";
+export const RATE_CHART_VERSION = "2026.08-contractual-india-post";
 
 // Major Metro Pincode 3-Digit Prefixes
 const METRO_PIN_PREFIXES = new Set([
@@ -280,7 +280,7 @@ export function classifyDestinationZone(originPin: string, destinationPin: strin
  */
 export function calculateAccurateShipping(request: ShippingCalculationRequest): ShippingCalculationBreakdown {
   const service: ShippingService = request.service === "speed_post" ? "speed_post" : "india_post";
-  const serviceName = service === "speed_post" ? "Speed Post Parcel Retail" : "India Post Parcel Contractual";
+  const serviceName = service === "speed_post" ? "Speed Post Parcel Contractual" : "India Post Parcel Contractual";
   const originPin = (request.originPincode || DEFAULT_CONFIG.origin_pincode || "173212").replace(/\D/g, "").slice(0, 6);
   const destPin = (request.destinationPincode || "").replace(/\D/g, "").slice(0, 6);
   const packagingWeight = Math.max(0, request.packagingWeightGm ?? DEFAULT_CONFIG.packaging_weight_gm ?? 0);

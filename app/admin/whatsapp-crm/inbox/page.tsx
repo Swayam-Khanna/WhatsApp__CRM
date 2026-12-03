@@ -67,6 +67,11 @@ export default function WhatsAppCrmInboxPage() {
     totalAmount: number;
     freeDeliveryUnlocked: boolean;
     lastDiscussedProduct?: any;
+    language?: string;
+    lastIntent?: string;
+    lastAction?: string;
+    lastActionSucceeded?: boolean;
+    escalationReason?: string;
   } | null>(null);
   const [isTogglingAi, setIsTogglingAi] = useState(false);
 
@@ -760,6 +765,31 @@ export default function WhatsAppCrmInboxPage() {
                 </div>
               </div>
 
+              {/* AI Conversation Intelligence Visibility */}
+              {aiAssistantData && (
+                <div className="rounded-2xl border border-border bg-card p-3.5 space-y-2 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-xs text-foreground">AI Context &amp; Intent</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${aiAssistantData.handoffActive ? "bg-amber-100 text-amber-800" : aiAssistantData.aiEnabled ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>
+                      {aiAssistantData.handoffActive ? "Human Attention" : aiAssistantData.aiEnabled ? "AI Active" : "AI Paused"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                    <div><span className="text-muted-foreground">Stage:</span> <span className="font-semibold">{aiAssistantData.stage || "idle"}</span></div>
+                    <div><span className="text-muted-foreground">Lang:</span> <span className="font-semibold uppercase">{aiAssistantData.language || "hinglish"}</span></div>
+                    {aiAssistantData.lastIntent && (
+                      <div className="col-span-2 truncate"><span className="text-muted-foreground">Intent:</span> <span className="font-mono font-semibold">{aiAssistantData.lastIntent}</span></div>
+                    )}
+                    {aiAssistantData.lastAction && (
+                      <div className="col-span-2 truncate"><span className="text-muted-foreground">Action:</span> <span className="font-mono">{aiAssistantData.lastAction}</span> ({aiAssistantData.lastActionSucceeded === false ? "failed" : "ok"})</div>
+                    )}
+                    {aiAssistantData.escalationReason && (
+                      <div className="col-span-2 text-amber-700 dark:text-amber-300"><span className="font-semibold">Escalation:</span> {aiAssistantData.escalationReason}</div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* AI Shopping Assistant Cart Card */}
               {aiAssistantData && aiAssistantData.pendingCart && aiAssistantData.pendingCart.length > 0 && (
                 <div className="rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-3">
@@ -791,7 +821,7 @@ export default function WhatsAppCrmInboxPage() {
                     </div>
                     <div className="flex justify-between text-muted-foreground">
                       <span>Delivery:</span>
-                      <span>{aiAssistantData.deliveryCharge === 0 ? "FREE" : `₹${aiAssistantData.deliveryCharge}`}</span>
+                      <span>₹{aiAssistantData.deliveryCharge}</span>
                     </div>
                     <div className="flex justify-between font-bold text-emerald-900 dark:text-emerald-300 pt-1 border-t border-emerald-200/60">
                       <span>Total:</span>

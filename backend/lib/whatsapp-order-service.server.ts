@@ -544,9 +544,9 @@ export function formatOrderConfirmationSummary(params: {
     .join("\n");
 
   const addrBlock = params.deliveryAddress ? `\n\n📍 Delivery Address: ${params.deliveryAddress}` : "";
-  const deliveryCharge = params.total >= 999 ? 0 : 50;
+  const deliveryCharge = 50;
   const grandTotal = params.total + deliveryCharge;
-  const deliveryText = deliveryCharge === 0 ? "FREE (Orders ₹999+)" : `₹${deliveryCharge} (Shipping Across India)`;
+  const deliveryText = `₹${deliveryCharge} (Shipping Across India)`;
 
   return (
     `Namaste ${nameLabel}! 🙏\n\n` +
@@ -868,9 +868,9 @@ export async function evaluateWhatsAppOrderWorkflow(params: {
         .map((it: any, idx: number) => `${idx + 1}. ${it.name} - ${it.quantity} - ₹${(it.total || it.price * it.quantity).toLocaleString("en-IN")}`)
         .join("\n");
 
-      const deliveryCharge = order.amount >= 999 ? 0 : 50;
+      const deliveryCharge = 50;
       const grandTotal = order.amount + deliveryCharge;
-      const deliveryText = deliveryCharge === 0 ? "FREE (Orders ₹999+)" : `₹${deliveryCharge} (Shipping Across India)`;
+      const deliveryText = `₹${deliveryCharge} (Shipping Across India)`;
 
       return {
         isOrderWorkflow: true,

@@ -4,6 +4,7 @@ import {
   parseInboundWebhookPayload,
   getWhatsAppIntegrationStatus,
   sendWhatsAppTextMessage,
+  sendWhatsAppPaymentQr,
   processConversationalBotReply,
   ensureMetaWabaWebhookSubscription,
 } from "../../../../backend/lib/whatsapp.server.ts";
@@ -277,6 +278,8 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
           customerText: msg.text,
           customerName: msg.customerName,
           messageId: msg.id,
+          messageType: msg.type,
+          mediaId: msg.mediaId,
           reqHost,
         });
 
@@ -287,6 +290,7 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
             intent: aiResult.orderCreated ? ("order_placement" as any) : ("product_enquiry" as any),
             updatedCustomerName: msg.customerName,
             handoffRequired: aiResult.handoffActive,
+            sendPaymentQr: aiResult.sendPaymentQr,
           };
         }
       } catch (aiErr) {
@@ -486,18 +490,28 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
       };
 
       let sendResult: any = null;
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-          sendResult = await sendWhatsAppTextMessage({
-            to: msg.fromPhone,
-            text: autoReplyText,
-          });
-          if (sendResult?.success) break;
-        } catch (sendErr: any) {
-          if (attempt === 3) {
-            console.warn("[WhatsApp Webhook] Auto-reply send final retry note:", sendErr?.message || sendErr);
-          } else {
-            await new Promise((r) => setTimeout(r, 600 * attempt));
+      if (botResult.sendPaymentQr) {
+        sendResult = await sendWhatsAppPaymentQr({
+          to: msg.fromPhone,
+          customerName: resolvedCustomerName,
+          orderNumber: botResult.sendPaymentQr.orderNumber,
+          amountInr: botResult.sendPaymentQr.amountInr,
+          customCaption: autoReplyText,
+        });
+      } else {
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            sendResult = await sendWhatsAppTextMessage({
+              to: msg.fromPhone,
+              text: autoReplyText,
+            });
+            if (sendResult?.success) break;
+          } catch (sendErr: any) {
+            if (attempt === 3) {
+              console.warn("[WhatsApp Webhook] Auto-reply send final retry note:", sendErr?.message || sendErr);
+            } else {
+              await new Promise((r) => setTimeout(r, 600 * attempt));
+            }
           }
         }
       }

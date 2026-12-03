@@ -58,8 +58,29 @@ export default function WhatsAppCrmPaymentsPage() {
     toast.success(`Payment verified and confirmed for #${selectedOrder?.orderNumber}!`);
   };
 
-  const handleSendPaymentInstructionsWhatsApp = (order: FulfillmentOrder) => {
-    toast.success(`Payment instructions and UPI QR sent to ${order.customerPhone} on WhatsApp`);
+  const handleSendPaymentInstructionsWhatsApp = async (order: FulfillmentOrder) => {
+    const amountInr = Math.round((order.totalAmountPaise || 0) / 100);
+    try {
+      const res = await fetch("/api/crm/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          to: order.customerPhone,
+          type: "payment_qr",
+          amountInr,
+          orderNumber: order.orderNumber,
+          customerName: order.customerName,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        toast.success(`Real Payment QR (₹${amountInr.toLocaleString("en-IN")}) sent to ${order.customerPhone} on WhatsApp!`);
+      } else {
+        toast.error(data?.error || "Failed to send Payment QR on WhatsApp");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Network error sending Payment QR");
+    }
   };
 
   const dynamicUpiUri = selectedOrder
@@ -165,11 +186,8 @@ export default function WhatsAppCrmPaymentsPage() {
               {/* QR Code Container */}
               <div className="flex flex-col items-center justify-center p-6 bg-secondary/40 rounded-2xl border border-border space-y-3">
                 <div className="h-44 w-44 rounded-2xl bg-white p-3 border border-border/80 shadow-xs flex flex-col items-center justify-center">
-                  {/* SVG Mock QR Code */}
                   <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(
-                      dynamicUpiUri
-                    )}`}
+                    src={`/api/crm/payment-qr?amount=${Math.round((selectedOrder.totalAmountPaise || 0) / 100)}&orderNumber=${encodeURIComponent(selectedOrder.orderNumber || "")}`}
                     alt="Prajnaa Market UPI QR"
                     className="h-36 w-36 object-contain"
                   />

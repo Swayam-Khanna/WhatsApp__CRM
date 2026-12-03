@@ -49,6 +49,14 @@ import {
   type ShippingService,
 } from "./shipping-calculator.server.ts";
 import { parseStructuredCatalogueOrder } from "./whatsapp-order-service.server.ts";
+import {
+  getAiCrmConfig,
+  classifyContextualPostOrderOrSupportIntent,
+  executeContextualSupportOrShippingAction,
+  buildSmartContextualFallback,
+  validateOutgoingReply,
+  getCustomerOrdersSorted,
+} from "./ai-crm-intelligence.server.ts";
 import * as crypto from "crypto";
 
 // ============================================================================
@@ -84,6 +92,7 @@ export type ShoppingStage =
   | "awaiting_quantity"
   | "awaiting_address"
   | "awaiting_confirmation"
+  | "awaiting_payment_screenshot"
   | "order_confirmed"
   | "human_handoff";
 
@@ -119,6 +128,15 @@ export interface WhatsAppShoppingSession {
   handoffActive: boolean;
   handoffReason?: string;
   handoffAt?: number;
+  lastIntent?: string;
+  lastConfidence?: number;
+  lastAction?: string;
+  lastActionSucceeded?: boolean;
+  escalationReason?: string;
+  relatedOrderId?: string;
+  awaitingPaymentScreenshot?: boolean;
+  paymentQrSentAt?: number;
+  paymentScreenshotReceivedAt?: number;
   lastMessageId?: string;
   lastInteractionTime: number;
   messageCount: number;
@@ -129,6 +147,8 @@ export interface ProcessAiMessageParams {
   customerText: string;
   customerName?: string;
   messageId: string;
+  messageType?: string;
+  mediaId?: string;
   reqHost?: string;
 }
 
@@ -141,6 +161,16 @@ export interface ProcessAiMessageResult {
   orderId?: string;
   handoffActive: boolean;
   detectedLanguage: SupportedLanguage;
+  intent?: string;
+  confidence?: number;
+  action?: string;
+  actionSucceeded?: boolean;
+  relatedOrderId?: string;
+  escalationReason?: string;
+  sendPaymentQr?: {
+    amountInr: number;
+    orderNumber?: string;
+  };
 }
 
 // ============================================================================
@@ -212,6 +242,15 @@ export function getShoppingSession(phone: string): WhatsAppShoppingSession {
         handoffActive: Boolean(diskState.handoffActive),
         handoffReason: diskState.handoffReason,
         handoffAt: diskState.handoffAt,
+        lastIntent: diskState.lastIntent,
+        lastConfidence: diskState.lastConfidence,
+        lastAction: diskState.lastAction,
+        lastActionSucceeded: diskState.lastActionSucceeded,
+        escalationReason: diskState.escalationReason,
+        relatedOrderId: diskState.relatedOrderId,
+        awaitingPaymentScreenshot: Boolean(diskState.awaitingPaymentScreenshot),
+        paymentQrSentAt: diskState.paymentQrSentAt,
+        paymentScreenshotReceivedAt: diskState.paymentScreenshotReceivedAt,
         lastMessageId: diskState.lastMessageId,
         lastInteractionTime: diskState.lastInteractionTime || Date.now(),
         messageCount: Number(diskState.messageCount || 0),
@@ -309,21 +348,21 @@ export const PRAJNAA_STORE_FACTS = {
   supportPhone: "+91 80912 65690",
   shipping: {
     standardRate: 50,
-    freeShippingThreshold: 999,
+    freeShippingThreshold: 0,
     timelineNorthCentral: "3-5 business days",
     timelineSouthNE: "4-6 business days",
     sameDayCities: ["Solan", "Shimla"],
     doorstepCoverage: "19,000+ PIN codes across all Indian states",
-    courierPartners: ["Shipping", "India Post", "BlueDart", "Delhivery"],
+    courierPartners: ["India Post Parcel Contractual", "Speed Post Parcel Contractual"],
   },
   payments: {
     codAvailable: true,
-    codFee: 0,
-    codTerms: "Pay cash or UPI to delivery agent when package arrives at your doorstep. Zero advance required.",
+    codFee: 40,
+    codTerms: "Pay cash or UPI to delivery agent when package arrives at your doorstep. Extra ₹40 COD handling charge applies on Cash on Delivery orders.",
     onlineMethods: ["UPI (GPay, PhonePe, Paytm)", "NetBanking", "Debit/Credit Cards"],
-    upiId: "prajnaa@upi",
+    upiId: "7650065690@upi",
     bankDetails: {
-      accountName: "Prajnaa Himalayan Collective",
+      accountName: "Neha Sharma",
       accountNumber: "50200084729104",
       ifsc: "HDFC0001234",
       bankName: "HDFC Bank",
@@ -571,13 +610,20 @@ export function searchCatalogue(
       bestMatchedTerm = prod.name;
     }
 
-    // 2. Exact word tokens in product name or slug
+    // 2. Exact word tokens in product name or slug (skip common Hinglish/English stop-words)
+    const STOP_WORDS = new Set([
+      "hai", "hain", "ho", "kya", "nahi", "haan", "kar", "karo", "karna", "karni",
+      "bhej", "bhejo", "dena", "lena", "mera", "meri", "mere", "aap", "aapka",
+      "kahan", "kaha", "kuch", "scene", "the", "and", "for", "are", "you", "can",
+      "yes", "pls", "please", "ok", "okay", "bro", "sir", "ji", "mat", "tha",
+    ]);
     for (const w of words) {
-      if (w.length < 3) continue;
-      if (prodName.includes(w)) {
+      if (w.length < 3 || STOP_WORDS.has(w)) continue;
+      const wordMatch = w.length <= 4 ? new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i") : null;
+      if (wordMatch ? wordMatch.test(prodName) : prodName.includes(w)) {
         score += 50;
         bestMatchedTerm = bestMatchedTerm || w;
-      } else if (prodSlug.includes(w)) {
+      } else if (wordMatch ? wordMatch.test(prodSlug) : prodSlug.includes(w)) {
         score += 40;
         bestMatchedTerm = bestMatchedTerm || w;
       } else if (prodCat.includes(w)) {
@@ -661,9 +707,9 @@ export function formatStoreCatalogueResponse(
       "🧈 *Pure Dairy & Wellness*",
       "• *Pure A2 Badri Cow Desi Ghee* (Bilona Method): 500ml – ₹950",
       "• *Pure Himalayan Shilajit Resin*: 20g Glass Jar – ₹950\n",
-      "📦 *Delivery & Offers:*",
-      "• Orders ₹999+ par *FREE Delivery* poore Bharat mein!",
-      "• Cash on Delivery (COD) poore Bharat mein available.",
+      "📦 *Delivery & Payment:*",
+      "• Delivery charges parcel weight aur PIN code ke hisaab se (India Post / Speed Post Contractual tariff) sabhi orders par lagte hain.",
+      "• Cash on Delivery (COD) poore Bharat mein available (₹40 extra COD charge).",
       `• Poora online catalogue yahan dekhein: ${storeUrl}\n`,
       "Aapko inme se kaunsa utpaad order karna hai ji? Main turant book kar deta hoon. 🙏",
     ].join("\n");
@@ -727,9 +773,9 @@ export function formatStoreCatalogueResponse(
     }
   }
 
-  parts.push("📦 *Offers & Delivery:*");
-  parts.push("• Orders ₹999+ par delivery bilkul *FREE*!");
-  parts.push("• Cash on Delivery (COD) poore Bharat mein uplabdh hai.");
+  parts.push("📦 *Delivery & Payment:*");
+  parts.push("• Delivery charges parcel weight aur PIN code ke hisaab se (India Post / Speed Post Contractual) sabhi orders par lagte hain.");
+  parts.push("• Cash on Delivery (COD) poore Bharat mein uplabdh hai (₹40 extra COD charge).");
   parts.push(`• Poora online catalogue yahan dekhein: ${storeUrl}\n`);
   parts.push("Aapko inme se kaunsa utpaad order karna hai ji? Main turant book kar deta hoon. 🙏");
 
@@ -923,6 +969,8 @@ export interface DetectedQuestions {
   isOrderStatusEnquiry: boolean;
   isBillingOrInvoiceRequest: boolean;
   isPaymentQrRequest: boolean;
+  isPaymentCompletedClaim: boolean;
+  isPaymentScreenshotMention: boolean;
   isPaymentStatusEnquiry: boolean;
   isAddProductOrOrderRequest: boolean;
   isOrderCancellationRequest: boolean;
@@ -955,7 +1003,7 @@ export function detectAllQuestionsInMessage(text: string, session: WhatsAppShopp
     /\b(?:price|daam|rate|kitne ka|kitna rate|kitne rupaye|rupaye|cost|how much|price kya hai)\b/i.test(q);
 
   const isStockEnquiry =
-    /\b(?:available|uplabdh|stock|milega|hai kya|in stock|mil jayega|pack available)\b/i.test(q);
+    /\b(?:available|uplabdh|stock|milega|in stock|mil jayega|pack available)\b/i.test(q);
 
   const isDeliveryTimelineEnquiry =
     /\b(?:kab tak|kitne din|timeline|delivery time|pahunch jayega|aayega|kal tak|kab milega|how many days)\b/i.test(q);
@@ -984,11 +1032,32 @@ export function detectAllQuestionsInMessage(text: string, session: WhatsAppShopp
   const isBillingOrInvoiceRequest =
     /\b(?:send me the billing|send billing|send invoice|billing bhej do|bill bhejo|bill bhej do|invoice send|invoice bhej do|total payment batayein|kitne paise hue|total amount kya hai)\b/i.test(q);
 
-  const isPaymentQrRequest =
-    /\b(?:qr share|qr bhejo|payment qr|qr code|upi id|payment link|me payment kar deta|online payment|transfer kar deta)\b/i.test(q);
+  const isPaymentCompletedClaim =
+    /\b(?:completed\s+(?:the\s+)?payment|payment\s+completed?|payment\s+done|done\s+payment|payment\s+is\s+done|payment\s+successful|payment\s+success|i\s+(?:have|had)?\s*paid|already\s+paid|just\s+paid|amount\s+paid|money\s+sent|amount\s+sent|payment\s+ho\s+gay[ia]|payment\s+ho\s+gya|payment\s+k[ae]?r\s+di(?:ya|ye)?|pay\s+k[ae]?r\s+di(?:ya|ye)?|pais[ae]\s+bhej\s+diy[ae]|pais[ae]\s+transfer\s+k[ae]?r\s+diy[ae]|transfer\s+k[ae]?r\s+di(?:ya|ye)?|upi\s+k[ae]?r\s+di(?:ya|ye)?|gpay\s+k[ae]?r\s+di(?:ya|ye)?|phonepe\s+k[ae]?r\s+di(?:ya|ye)?|paytm\s+k[ae]?r\s+di(?:ya|ye)?)\b/i.test(
+      q
+    ) || /^(?:paid|payment done|done payment)$/i.test(q.trim());
 
-  const isPaymentStatusEnquiry =
-    /\b(?:payment ho gayi|paid|payment done|paise bhej diye|screenshot bhej diya)\b/i.test(q);
+  const isPaymentScreenshotMention =
+    /\b(?:screenshot\s+bhej\s+di(?:ya|ye)?|screenshot\s+send\s+k[ae]?r\s+di(?:ya|ye)?|screenshot\s+sent|ss\s+bhej\s+di(?:ya|ye)?|ss\s+sent|attached\s+screenshot|payment\s+screenshot|utr\s*(?:no|number)?|transaction\s*id|txn\s*id)\b/i.test(
+      q
+    );
+
+  const isPaymentQrRequest =
+    !isPaymentCompletedClaim &&
+    (/\b(?:qr|qr\s*code|scanner|bar\s*code)\b/i.test(q) ||
+      /\b(?:upi\s*(?:id|details?|deatils?|number|qr)?)\b/i.test(q) ||
+      /\b(?:payment|pay|paise|paisa|amount|bill)\b.*\b(?:qr|scanner|upi|details?|deatils?|info|link|method|option|kahan|kaha|kidhar|kaise|kis\s*pe|kis\s*par|kis\s*number)\b/i.test(
+        q
+      ) ||
+      /\b(?:kahan|kaha|kidhar|kaise)\b.*\b(?:pay|payment|transfer|bheju|bhejna|bhejni|karu|karna|karni)\b/i.test(
+        q
+      ) ||
+      /\b(?:payment|pay)\s*(?:kar|kr)\s*(?:deta|deti|dunga|doonga|dena|karna|karni)\b/i.test(q) ||
+      /\b(?:online\s*pay(?:ment)?|upi\s*pay(?:ment)?|gpay|google\s*pay|phonepe|paytm)\s*(?:karna|karni|kar\s*deta|details?|deatils?|number|id|qr)\b/i.test(
+        q
+      ));
+
+  const isPaymentStatusEnquiry = isPaymentCompletedClaim || isPaymentScreenshotMention;
 
   const isOrderCancellationRequest =
     /\b(?:cancel|hata do|nahi chahiye|order cancel|band kar do|rehne do|kuch nahi order karna|kuch nahi chahiye|nahi lena|kuch nahi lena|kuch nhi chahiye|kuch nhi lena|order nahi karna)\b/i.test(
@@ -996,8 +1065,9 @@ export function detectAllQuestionsInMessage(text: string, session: WhatsAppShopp
     ) || /^(?:cancel|nahi chahiye|kuch nahi|rehne do)$/i.test(q.trim());
 
   const isHumanHandoffRequest =
-    /\b(?:insaan se baat|human agent|customer care|agent|representative|call karo|phone pe baat|manager)\b/i.test(q) ||
-    /\b(?:police|complaint|fraud|cheat|dhokha)\b/i.test(q);
+    /\b(?:insaan se baat|person se baat|kisi se baat|real person|human agent|human support|customer care|agent|representative|call karo|phone pe baat|manager|support team)\b/i.test(
+      q
+    ) || /\b(?:police|complaint|fraud|cheat|dhokha)\b/i.test(q);
 
   const isAddressProvided =
     /\b(?:[1-9][0-9]{5})\b/.test(q) || // 6-digit Indian PIN code
@@ -1037,6 +1107,8 @@ export function detectAllQuestionsInMessage(text: string, session: WhatsAppShopp
     isOrderStatusEnquiry,
     isBillingOrInvoiceRequest,
     isPaymentQrRequest,
+    isPaymentCompletedClaim,
+    isPaymentScreenshotMention,
     isPaymentStatusEnquiry,
     isAddProductOrOrderRequest,
     isOrderCancellationRequest,
@@ -1178,21 +1250,23 @@ export function removeCartItem(
 export function calculateCartSummary(
   cart: PendingCartItem[],
   destinationPincode?: string,
-  service?: ShippingService
+  service?: ShippingService,
+  paymentMethod?: "COD" | "UPI" | "ONLINE"
 ): {
   subtotal: number;
   deliveryCharge: number;
+  codFee: number;
   totalAmount: number;
   freeDeliveryUnlocked: boolean;
   shippingBreakdown?: ShippingCalculationBreakdown;
 } {
   const subtotal = cart.reduce((sum, item) => sum + item.lineTotal, 0);
-  const freeDeliveryUnlocked = subtotal >= PRAJNAA_STORE_FACTS.shipping.freeShippingThreshold;
+  const freeDeliveryUnlocked = false;
 
   let deliveryCharge = 0;
   let shippingBreakdown: ShippingCalculationBreakdown | undefined;
 
-  if (freeDeliveryUnlocked || subtotal === 0) {
+  if (subtotal === 0) {
     deliveryCharge = 0;
   } else if (destinationPincode && destinationPincode.replace(/\D/g, "").length === 6) {
     const shippingItems = cart.map((it) => ({
@@ -1210,11 +1284,13 @@ export function calculateCartSummary(
     deliveryCharge = PRAJNAA_STORE_FACTS.shipping.standardRate;
   }
 
-  const totalAmount = subtotal + deliveryCharge;
+  const codFee = subtotal > 0 && paymentMethod === "COD" ? PRAJNAA_STORE_FACTS.payments.codFee : 0;
+  const totalAmount = subtotal + deliveryCharge + codFee;
 
   return {
     subtotal,
     deliveryCharge,
+    codFee,
     totalAmount,
     freeDeliveryUnlocked,
     shippingBreakdown,
@@ -1246,9 +1322,34 @@ export async function processAiShoppingAssistantMessage(
 
   const cleanPhone = clean10DigitPhone(params.customerPhone);
   const rawText = (params.customerText || "").trim();
+  const msgType = (params.messageType || "").toLowerCase();
+
+  // Ignore unsupported / system / reaction / sticker events so bot never sends bogus replies on placeholder text
+  const isUnsupportedOrNonTextEvent =
+    msgType === "unsupported" ||
+    msgType === "system" ||
+    msgType === "unknown" ||
+    msgType === "reaction" ||
+    msgType === "ephemeral" ||
+    msgType === "sticker" ||
+    /^\[(?:UNSUPPORTED|SYSTEM|UNKNOWN|EPHEMERAL)\b[^\]]*\]$/i.test(rawText) ||
+    /^\[(?:Reaction|Sticker)(?::[^\]]*)?\]$/i.test(rawText);
+
+  if (isUnsupportedOrNonTextEvent) {
+    return {
+      replyText: "",
+      shouldSend: false,
+      stage: "idle",
+      cartCount: 0,
+      orderCreated: false,
+      handoffActive: false,
+      detectedLanguage: "hinglish",
+    };
+  }
 
   // 1. Session Retrieval (Persisted on disk & MongoDB)
   const session = getShoppingSession(cleanPhone);
+  const aiConfig = getAiCrmConfig();
   session.messageCount = (session.messageCount || 0) + 1;
   session.lastMessageId = params.messageId;
   if (params.customerName && !session.customerName) {
@@ -1256,11 +1357,42 @@ export async function processAiShoppingAssistantMessage(
   }
 
   // 2. Language & Normalization
-  const detectedLang = detectLanguage(rawText, session.language);
+  const detectedLang =
+    aiConfig.languageBehaviour && aiConfig.languageBehaviour !== "auto"
+      ? aiConfig.languageBehaviour
+      : detectLanguage(rawText, session.language);
   session.language = detectedLang;
+
+  // Respect Admin AI Auto-Reply toggle
+  if (!aiConfig.automatedRepliesEnabled || session.aiEnabled === false) {
+    updateShoppingSession(cleanPhone, session);
+    return {
+      replyText: "",
+      shouldSend: false,
+      stage: session.stage,
+      cartCount: session.pendingCart.length,
+      orderCreated: false,
+      handoffActive: session.handoffActive,
+      detectedLanguage: detectedLang,
+    };
+  }
 
   // 3. Human Handoff Check
   const detected = detectAllQuestionsInMessage(rawText, session);
+  const isMediaAttachment =
+    params.messageType === "image" || params.messageType === "document";
+  const hasRecentQrSent =
+    Boolean(session.paymentQrSentAt) && Date.now() - (session.paymentQrSentAt || 0) < 24 * 60 * 60 * 1000;
+  const isLikelyPaymentScreenshotMedia =
+    isMediaAttachment &&
+    (Boolean(session.awaitingPaymentScreenshot) ||
+      hasRecentQrSent ||
+      detected.isPaymentCompletedClaim ||
+      detected.isPaymentScreenshotMention ||
+      /\b(?:payment|paid|done|screenshot|ss|utr|upi|gpay|phonepe|paytm|bhim|rs|₹|inr|txn|transaction|order)\b/i.test(
+        rawText
+      ));
+
   const isShoppingIntent =
     detected.isCatalogueRequest ||
     detected.isAddProductOrOrderRequest ||
@@ -1275,17 +1407,42 @@ export async function processAiShoppingAssistantMessage(
     detected.isOrderStatusEnquiry ||
     detected.isBillingOrInvoiceRequest ||
     detected.isPaymentQrRequest ||
+    detected.isPaymentCompletedClaim ||
+    detected.isPaymentScreenshotMention ||
+    isLikelyPaymentScreenshotMedia ||
     /\b(?:catalogue|catalog|product|products|jankari|price|rate|kya rate|kya price|order|pack|packet|bhejo|chahiye|mangwana|kharidna|confirm|karo|do|honey|badam|salt|namak|shilajit|turmeric|haldi|oil|tel|ghee|rajma|rice)\b/i.test(rawText);
 
   if (detected.isHumanHandoffRequest) {
     session.handoffActive = true;
     session.stage = "human_handoff";
+    session.handoffAt = Date.now();
+    session.handoffReason = `Customer requested human support: "${rawText.slice(0, 100)}"`;
+    session.escalationReason = session.handoffReason;
+    session.lastIntent = "HUMAN_AGENT_REQUEST";
+    session.lastConfidence = 0.96;
+    session.lastAction = "TRIGGER_HUMAN_HANDOVER";
+    session.lastActionSucceeded = true;
+
+    try {
+      saveStoredNotification({
+        id: `notif_handoff_${Date.now()}`,
+        type: "human_handover",
+        title: `Human Agent Requested by ${session.customerName || session.formattedPhone}`,
+        message: `Customer said: "${rawText}"`,
+        phone: session.formattedPhone,
+        read: false,
+        createdAt: new Date().toISOString(),
+      });
+    } catch {}
+
     updateShoppingSession(cleanPhone, session);
 
     const handoffReply =
       detectedLang === "en"
-        ? "Ji bilkul! I am connecting you with our human store desk representative. Our team will message or call you shortly. 🙏"
-        : "Ji bilkul! Main aapki chat hamare store desk agent (Nishant ji) ko transfer kar raha hoon. Hamari team turant aapse connect karegi. 🙏";
+        ? "Of course! I am forwarding your request to our support team. A team member will connect with you shortly. 🙏"
+        : detectedLang === "hi"
+        ? "बिल्कुल जी! मैं आपकी बात हमारी सपोर्ट टीम तक पहुँचा रहा हूँ। हमारी टीम का सदस्य आपसे जल्दी संपर्क करेगा। 🙏"
+        : "Bilkul ji! Main aapki request hamari support team ko forward kar raha hoon. Team ka member aapse jaldi connect karega. 🙏";
 
     return {
       replyText: handoffReply,
@@ -1295,29 +1452,33 @@ export async function processAiShoppingAssistantMessage(
       orderCreated: false,
       handoffActive: true,
       detectedLanguage: detectedLang,
+      intent: "HUMAN_AGENT_REQUEST",
+      confidence: 0.96,
+      action: "TRIGGER_HUMAN_HANDOVER",
+      actionSucceeded: true,
+      escalationReason: session.escalationReason,
     };
   }
 
-  // If handoff was active but customer has resumed shopping, asking questions, or greeting, clear handoff!
+  // While human handover is active, do NOT send generic AI replies unless customer explicitly asks for bot
   if (session.handoffActive) {
-    if (isShoppingIntent || rawText.toLowerCase().includes("bot") || /^(?:hi|hello|namaste|pranam|hey)\b/i.test(rawText.trim())) {
+    if (/\b(?:resume ai|resume bot|talk to bot|bot se baat)\b/i.test(rawText.toLowerCase())) {
       session.handoffActive = false;
       session.stage = "browsing";
+      session.escalationReason = undefined;
       updateShoppingSession(cleanPhone, session);
     } else {
-      const handoffReply =
-        detectedLang === "en"
-          ? "Ji bilkul! Our store desk team has been notified and will assist you shortly. 🙏"
-          : "Ji bilkul! Hamari store desk team aapke message ko dekh rahi hai aur turant reply karegi. 🙏";
-
+      updateShoppingSession(cleanPhone, session);
       return {
-        replyText: handoffReply,
-        shouldSend: true,
+        replyText: "",
+        shouldSend: false,
         stage: "human_handoff",
         cartCount: session.pendingCart.length,
         orderCreated: false,
         handoffActive: true,
         detectedLanguage: detectedLang,
+        intent: "HUMAN_HANDOVER_ACTIVE",
+        escalationReason: session.escalationReason || session.handoffReason,
       };
     }
   }
@@ -1341,12 +1502,17 @@ export async function processAiShoppingAssistantMessage(
     };
   }
 
-  // 3.6. Explicit Order Cancellation / "Kuch nahi order karna" / Clear Cart
+  // 3.6. Explicit Order Cancellation / "Kuch nahi order karna" / Clear Cart (pre-order only; confirmed orders go to 7e)
+  const hasActiveConfirmedOrderForCancel =
+    session.pendingCart.length === 0 &&
+    getCustomerOrdersSorted(cleanPhone).some((o: any) => !/cancel/i.test(String(o.status || o.orderStatus || "")));
+
   if (
-    detected.isOrderCancellationRequest ||
-    /\b(?:kuch\s+nahi\s+order\s+karna|kuch\s+nahi\s+chahiye|nahi\s+chahiye|nahi\s+lena|cancel\s+kar\s+do|cancel|rehne\s+do|order\s+nahi\s+karna)\b/i.test(
-      rawText
-    )
+    !hasActiveConfirmedOrderForCancel &&
+    (detected.isOrderCancellationRequest ||
+      /\b(?:kuch\s+nahi\s+order\s+karna|kuch\s+nahi\s+chahiye|nahi\s+chahiye|nahi\s+lena|cancel\s+kar\s+do|cancel|rehne\s+do|order\s+nahi\s+karna)\b/i.test(
+        rawText
+      ))
   ) {
     session.pendingCart = [];
     session.deliveryAddress = undefined;
@@ -1427,11 +1593,14 @@ export async function processAiShoppingAssistantMessage(
       } else {
         session.stage = "awaiting_address";
         updateShoppingSession(cleanPhone, session);
-        const { subtotal, deliveryCharge, totalAmount } = calculateCartSummary(
+        const { subtotal, deliveryCharge, codFee, totalAmount } = calculateCartSummary(
           session.pendingCart,
-          session.deliveryAddress?.pincode
+          session.deliveryAddress?.pincode,
+          undefined,
+          session.paymentPreference || "COD"
         );
-        const deliveryText = deliveryCharge === 0 ? "FREE (Orders ₹999+)" : `₹${deliveryCharge}`;
+        const deliveryText = `₹${deliveryCharge}`;
+        const codLine = codFee > 0 ? `\n• COD Handling Charge: ₹${codFee}` : "";
         const itemsSummary = session.pendingCart
           .map((it, idx) => `${idx + 1}. ${it.productName} (${it.variantName}) × ${it.quantity} = ₹${it.lineTotal.toLocaleString("en-IN")}`)
           .join("\n");
@@ -1439,7 +1608,7 @@ export async function processAiShoppingAssistantMessage(
           `Namaste ${session.customerName || "Customer"} ji! 🙏\n\n` +
           `Aapka Prajnaa Market order note kar liya gaya hai:\n\n${itemsSummary}\n\n` +
           `• Subtotal: ₹${subtotal.toLocaleString("en-IN")}\n` +
-          `• Delivery Charges: ${deliveryText}\n` +
+          `• Delivery Charges: ${deliveryText}${codLine}\n` +
           `• *Total Amount:* ₹${totalAmount.toLocaleString("en-IN")}\n\n` +
           `Kripya apna *poora delivery address aur 6-digit PIN code* share kar dijiye taaki hum order confirm karke Solan hub se dispatch kar sakein. 🌿`;
         return {
@@ -1509,10 +1678,16 @@ export async function processAiShoppingAssistantMessage(
       };
     } else if (session.pendingCart.length > 0) {
       // Pending shopping cart billing breakdown
-      const { subtotal, deliveryCharge, totalAmount } = calculateCartSummary(session.pendingCart);
-      const deliveryText = deliveryCharge === 0 ? "FREE (Orders ₹999+)" : `₹${deliveryCharge}`;
+      const { subtotal, deliveryCharge, codFee, totalAmount } = calculateCartSummary(
+        session.pendingCart,
+        session.deliveryAddress?.pincode,
+        undefined,
+        session.paymentPreference || "COD"
+      );
+      const deliveryText = `₹${deliveryCharge}`;
+      const codLine = codFee > 0 ? `\n• COD Handling Charge: ₹${codFee}` : "";
       const itemsList = session.pendingCart.map((it, idx) => `${idx + 1}. ${it.productName} (${it.variantName}) × ${it.quantity} = ₹${it.lineTotal}`).join("\n");
-      const cartBill = `Ji bilkul! Aapke pending order ka billing detail yeh hai:\n\n${itemsList}\n\n• Subtotal: ₹${subtotal.toLocaleString("en-IN")}\n• Delivery Charge: ${deliveryText}\n• *Total Payable:* ₹${totalAmount.toLocaleString("en-IN")} (Cash on Delivery)\n\nKya main aapka order confirm kar doon?`;
+      const cartBill = `Ji bilkul! Aapke pending order ka billing detail yeh hai:\n\n${itemsList}\n\n• Subtotal: ₹${subtotal.toLocaleString("en-IN")}\n• Delivery Charge: ${deliveryText}${codLine}\n• *Total Payable:* ₹${totalAmount.toLocaleString("en-IN")} (Cash on Delivery)\n\nKya main aapka order confirm kar doon?`;
       session.stage = "awaiting_confirmation";
       session.awaitingConfirmationOrderTotal = totalAmount;
       updateShoppingSession(cleanPhone, session);
@@ -1528,12 +1703,45 @@ export async function processAiShoppingAssistantMessage(
     }
   }
 
-  // 7. Handle Payment QR & UPI Requests (Issue G)
-  if (detected.isPaymentQrRequest) {
-    const qrReply = `Ji bilkul! Aap Prajnaa Market ke official UPI par payment kar sakte hain:\n\n• *UPI ID:* ${PRAJNAA_STORE_FACTS.payments.upiId}\n• *Bank:* ${PRAJNAA_STORE_FACTS.payments.bankDetails.bankName}\n• *A/C:* ${PRAJNAA_STORE_FACTS.payments.bankDetails.accountNumber}\n• *IFSC:* ${PRAJNAA_STORE_FACTS.payments.bankDetails.ifsc}\n\nAap Google Pay, PhonePe, ya Paytm se pay karke transaction ID ya screenshot share kar dijiye. Hum verify karke turant packaging start kar denge. 🌿`;
+  // 7. Handle Payment Screenshot Submission (Image/Document or UTR/Screenshot Confirmation)
+  if (isLikelyPaymentScreenshotMedia || (!detected.isPaymentCompletedClaim && detected.isPaymentScreenshotMention)) {
+    const custOrders = getStoredOrders()
+      .filter((o: any) => String(o.customerPhone || "").replace(/\D/g, "").slice(-10) === cleanPhone)
+      .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    const latestPending = custOrders.find((o: any) => String(o.paymentStatus || "").toLowerCase() !== "paid") || custOrders[0];
+    const orderNumber = latestPending
+      ? String(latestPending.orderNumber || latestPending.id || "").replace(/^#/, "")
+      : undefined;
+
+    session.awaitingPaymentScreenshot = false;
+    session.paymentScreenshotReceivedAt = Date.now();
+    if (session.stage === "awaiting_payment_screenshot") {
+      session.stage = orderNumber ? "order_confirmed" : "browsing";
+    }
+
+    try {
+      saveStoredNotification({
+        id: `notif_pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: "payment_screenshot",
+        title: `Payment Screenshot Received${orderNumber ? ` (#${orderNumber})` : ""}`,
+        message: `${session.customerName || formatIndianPhone(cleanPhone)} shared payment proof${orderNumber ? ` for Order #${orderNumber}` : ""}. Please verify and update payment status.`,
+        phone: formatIndianPhone(cleanPhone),
+        orderNumber,
+        read: false,
+        createdAt: new Date().toISOString(),
+      });
+    } catch {}
+
+    const orderSuffixEn = orderNumber ? ` for Order #${orderNumber}` : "";
+    const orderSuffixHi = orderNumber ? ` (Order #${orderNumber})` : "";
+    const screenshotAck =
+      detectedLang === "en"
+        ? `Thank you! 🙏 We have received your payment screenshot${orderSuffixEn}. Our admin team is verifying it now — your payment confirmation and order status will be updated soon.`
+        : `Dhanyawaad ji! 🙏 Aapka payment screenshot${orderSuffixHi} humein mil gaya hai. Hamari admin team isse verify kar rahi hai — aapka payment confirmation aur order status jaldi hi update kar diya jayega.`;
+
     updateShoppingSession(cleanPhone, session);
     return {
-      replyText: qrReply,
+      replyText: screenshotAck,
       shouldSend: true,
       stage: session.stage,
       cartCount: session.pendingCart.length,
@@ -1543,8 +1751,68 @@ export async function processAiShoppingAssistantMessage(
     };
   }
 
+  // 7b. Handle Payment QR & UPI Requests (Issue G)
+  if (detected.isPaymentQrRequest) {
+    let amountInr = 0;
+    let orderNumber: string | undefined = undefined;
+
+    if (session.pendingCart.length > 0) {
+      const cartSummary = calculateCartSummary(session.pendingCart, session.deliveryAddress?.pincode);
+      amountInr = cartSummary.totalAmount;
+    } else {
+      const custOrders = getStoredOrders()
+        .filter((o: any) => String(o.customerPhone || "").replace(/\D/g, "").slice(-10) === cleanPhone)
+        .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      const latestPending = custOrders.find((o: any) => String(o.paymentStatus || "").toLowerCase() !== "paid") || custOrders[0];
+      if (latestPending) {
+        amountInr = Number(latestPending.amount ?? (latestPending.totalPaise ? Math.round(latestPending.totalPaise / 100) : 0)) || 0;
+        orderNumber = String(latestPending.orderNumber || latestPending.id || "").replace(/^#/, "") || undefined;
+      }
+    }
+
+    session.paymentQrSentAt = Date.now();
+    session.awaitingPaymentScreenshot = true;
+
+    const amountLine = amountInr > 0 ? `• *Total Amount:* ₹${amountInr.toLocaleString("en-IN")}\n` : "";
+    const orderLine = orderNumber ? `• *Order ID:* #${orderNumber}\n` : "";
+    const qrReply =
+      detectedLang === "en"
+        ? `Sure! You can complete your payment using Prajnaa Market's official UPI QR or UPI ID:\n\n` +
+          `• *UPI ID:* ${PRAJNAA_STORE_FACTS.payments.upiId}\n` +
+          `• *Account Name:* ${PRAJNAA_STORE_FACTS.payments.bankDetails.accountName}\n` +
+          amountLine +
+          orderLine +
+          `\nYou can pay via Google Pay, PhonePe, Paytm, or BHIM. After completing the payment, please share the payment screenshot here! 🌿`
+        : `Ji bilkul! Aap Prajnaa Market ke official UPI QR ya UPI ID par payment kar sakte hain:\n\n` +
+          `• *UPI ID:* ${PRAJNAA_STORE_FACTS.payments.upiId}\n` +
+          `• *Account Name:* ${PRAJNAA_STORE_FACTS.payments.bankDetails.accountName}\n` +
+          amountLine +
+          orderLine +
+          `\nAap Google Pay, PhonePe, Paytm ya BHIM se QR scan karke pay kar sakte hain. Payment karke screenshot share kar dijiye! 🌿`;
+    updateShoppingSession(cleanPhone, session);
+    return {
+      replyText: qrReply,
+      shouldSend: true,
+      stage: session.stage,
+      cartCount: session.pendingCart.length,
+      orderCreated: false,
+      handoffActive: false,
+      detectedLanguage: detectedLang,
+      sendPaymentQr: {
+        amountInr,
+        orderNumber,
+      },
+    };
+  }
+
+  // 7c. Customer says they completed payment -> Ask for payment screenshot & explain admin verification
   if (detected.isPaymentStatusEnquiry) {
-    const payAck = "Dhanyawaad ji! Kripya payment transaction ID ya screenshot share kar dijiye taaki hamare account desk se verify hote hi aapka parcel dispatch schedule ho jaye. 🙏";
+    session.awaitingPaymentScreenshot = true;
+    session.stage = "awaiting_payment_screenshot";
+    const payAck =
+      detectedLang === "en"
+        ? "Thank you for completing the payment! 🙏 Please share the *screenshot of your payment* here. Once received, our admin team will verify it and your payment confirmation & order status will be updated soon."
+        : "Dhanyawaad ji! 🙏 Kripya apni *payment ka screenshot* yahan share kar dijiye. Screenshot milte hi hamari admin team verify karke aapka payment confirmation aur order status jaldi update kar degi.";
     updateShoppingSession(cleanPhone, session);
     return {
       replyText: payAck,
@@ -1555,6 +1823,161 @@ export async function processAiShoppingAssistantMessage(
       handoffActive: false,
       detectedLanguage: detectedLang,
     };
+  }
+
+  // 7d. Guard against non-payment media placeholders (e.g. "[Video Attachment]", "[Image Attachment]")
+  // so fuzzy product matching never matches "atta" inside the word "Attachment".
+  if (
+    /^\[(?:Image Attachment|Video Attachment|Document Attachment|Voice Note \/ Audio|Location Shared|Contact Shared:[^\]]*|[A-Z_]+ Attachment)\]$/i.test(
+      rawText
+    )
+  ) {
+    return {
+      replyText: "",
+      shouldSend: false,
+      stage: session.stage,
+      cartCount: session.pendingCart.length,
+      orderCreated: false,
+      handoffActive: session.handoffActive,
+      detectedLanguage: detectedLang,
+    };
+  }
+
+  // 7e. Context-Aware Post-Order, Shipping, Tracking, Address Change, Complaint & COD Selection
+  const contextualDecision = classifyContextualPostOrderOrSupportIntent({
+    rawText,
+    language: detectedLang,
+    sessionStage: session.stage,
+    pendingCartCount: session.pendingCart.length,
+    hasLastDiscussedProduct: Boolean(session.lastDiscussedProduct),
+    cleanPhone,
+  });
+
+  if (contextualDecision) {
+    if (contextualDecision.intent === "PAYMENT_METHOD" && contextualDecision.action === "SET_PAYMENT_METHOD_COD") {
+      session.paymentPreference = "COD";
+      session.lastIntent = contextualDecision.intent;
+      session.lastConfidence = contextualDecision.confidence;
+      session.lastAction = contextualDecision.action;
+      session.lastActionSucceeded = true;
+      session.relatedOrderId = contextualDecision.related_order_id;
+      updateShoppingSession(cleanPhone, session);
+
+      const codReply =
+        detectedLang === "en"
+          ? "Sure! I have selected Cash on Delivery (COD) for your order (an extra ₹40 COD handling charge applies). Please check the final total before confirming."
+          : detectedLang === "hi"
+          ? "बिल्कुल जी! आपके ऑर्डर के लिए Cash on Delivery (COD) चुन लिया है (COD पर ₹40 अतिरिक्त शुल्क लागू होता है)। कृपया ऑर्डर कन्फर्म करने से पहले कुल राशि देख लें।"
+          : "Ji bilkul! Aapke order ke liye Cash on Delivery (COD) select kar leta hoon (COD par ₹40 extra charge lagta hai). Final confirmation se pehle total amount check kar lijiye.";
+
+      return {
+        replyText: codReply,
+        shouldSend: true,
+        stage: session.stage,
+        cartCount: session.pendingCart.length,
+        orderCreated: false,
+        handoffActive: false,
+        detectedLanguage: detectedLang,
+        intent: contextualDecision.intent,
+        confidence: contextualDecision.confidence,
+        action: contextualDecision.action,
+        actionSucceeded: true,
+        relatedOrderId: contextualDecision.related_order_id,
+      };
+    }
+
+    const actionOutcome = executeContextualSupportOrShippingAction({
+      decision: contextualDecision,
+      cleanPhone,
+      formattedPhone: session.formattedPhone,
+      customerName: session.customerName,
+      rawText,
+      pendingCart: session.pendingCart,
+      sessionPincode: session.deliveryAddress?.pincode,
+    });
+
+    session.lastIntent = contextualDecision.intent;
+    session.lastConfidence = contextualDecision.confidence;
+    session.lastAction = contextualDecision.action;
+    session.lastActionSucceeded = actionOutcome.actionSucceeded;
+    session.relatedOrderId = contextualDecision.related_order_id;
+    if (actionOutcome.handoffRequired) {
+      session.handoffActive = true;
+      session.stage = "human_handoff";
+      session.handoffAt = Date.now();
+      session.handoffReason = actionOutcome.escalationReason;
+      session.escalationReason = actionOutcome.escalationReason;
+    }
+
+    const validated = validateOutgoingReply(actionOutcome.replyText);
+    updateShoppingSession(cleanPhone, session);
+
+    return {
+      replyText: validated.sanitized,
+      shouldSend: validated.ok,
+      stage: session.stage,
+      cartCount: session.pendingCart.length,
+      orderCreated: false,
+      handoffActive: session.handoffActive,
+      detectedLanguage: detectedLang,
+      intent: contextualDecision.intent,
+      confidence: contextualDecision.confidence,
+      action: contextualDecision.action,
+      actionSucceeded: actionOutcome.actionSucceeded,
+      relatedOrderId: contextualDecision.related_order_id,
+      escalationReason: actionOutcome.escalationReason,
+    };
+  }
+
+  // 7f. Post-Order "Add another product" check (never silently modify a confirmed order!)
+  if (
+    session.pendingCart.length === 0 &&
+    (session.stage === "order_confirmed" || getCustomerOrdersSorted(cleanPhone).some((o: any) => !/cancel/i.test(String(o.status || o.orderStatus || "")))) &&
+    /\b(?:bhi\s*add\s*kar|aur\s*.*\badd\s*kar|add\s*.*\bto\s*(?:my\s*)?order|ek\s*aur\s*.*\badd)\b/i.test(rawText)
+  ) {
+    const latestActive = getCustomerOrdersSorted(cleanPhone).find((o: any) => !/cancel/i.test(String(o.status || o.orderStatus || "")));
+    const latestOrderId = latestActive ? String(latestActive.orderNumber || latestActive.id || "").replace(/^#/, "") : undefined;
+    if (latestOrderId) {
+      try {
+        saveStoredNotification({
+          id: `notif_addmod_${Date.now()}`,
+          type: "order_modification_request",
+          title: `Add Item Requested on Confirmed Order #${latestOrderId}`,
+          message: `${session.customerName || session.formattedPhone} asked: "${rawText}".`,
+          phone: session.formattedPhone,
+          orderNumber: latestOrderId,
+          read: false,
+          createdAt: new Date().toISOString(),
+        });
+      } catch {}
+
+      session.lastIntent = "ORDER_MODIFICATION";
+      session.lastConfidence = 0.9;
+      session.lastAction = "CHECK_CONFIRMED_ORDER_MODIFICATION";
+      session.lastActionSucceeded = true;
+      session.relatedOrderId = latestOrderId;
+      updateShoppingSession(cleanPhone, session);
+
+      const modReply =
+        detectedLang === "en"
+          ? `Your order *#${latestOrderId}* is already confirmed! I am checking with our team whether we can add this item to your existing order. If not, I can help you place a separate order right away.`
+          : `Ji zaroor! Aapka order *#${latestOrderId}* already confirm ho chuka hai. Main check kar leta hoon ki ismein naya product add ho sakta hai ya nahi — agar possible nahi hua toh main aapke liye alag order bana sakta hoon.`;
+
+      return {
+        replyText: modReply,
+        shouldSend: true,
+        stage: session.stage,
+        cartCount: session.pendingCart.length,
+        orderCreated: false,
+        handoffActive: false,
+        detectedLanguage: detectedLang,
+        intent: "ORDER_MODIFICATION",
+        confidence: 0.9,
+        action: "CHECK_CONFIRMED_ORDER_MODIFICATION",
+        actionSucceeded: true,
+        relatedOrderId: latestOrderId,
+      };
+    }
   }
 
   // 8. Handle Order Status Enquiries (Issue E)
@@ -1684,7 +2107,14 @@ export async function processAiShoppingAssistantMessage(
   }
 
   // Handle NEW_ADDITION with explicit quantity e.g. "Merko haldi order karni ha 250 gram", "500 gram", "2 packet"
-  if (effectiveProduct && qtyOp.hasExplicitQuantity && !detected.isPriceEnquiry && !detected.isStockEnquiry) {
+  if (
+    effectiveProduct &&
+    qtyOp.hasExplicitQuantity &&
+    !detected.isPriceEnquiry &&
+    !detected.isStockEnquiry &&
+    !detected.isAddressProvided &&
+    session.stage !== "awaiting_address"
+  ) {
     let targetVariant = effectiveVariant || effectiveProduct.variants?.[0];
     if (qtyOp.requestedPackageSize) {
       const reqClean = qtyOp.requestedPackageSize.toLowerCase();
@@ -1914,12 +2344,12 @@ export async function processAiShoppingAssistantMessage(
 
   // Delivery Charges
   if (detected.isDeliveryChargesEnquiry) {
-    answers.push(`Standard shipping charge ₹${PRAJNAA_STORE_FACTS.shipping.standardRate} hai, aur ₹${PRAJNAA_STORE_FACTS.shipping.freeShippingThreshold} ya usse upar ke orders par delivery bilkul FREE hai ji.`);
+    answers.push("Sabhi products aur orders par India Post / Speed Post Contractual tariff ke hisaab se parcel weight aur PIN code ke mutabik delivery charge lagta hai (500g se shuru ₹31–₹55). Cash on Delivery (COD) par ₹40 extra COD handling charge lagta hai ji.");
   }
 
   // COD Enquiry
   if (detected.isCodEnquiry) {
-    answers.push("Ji haan! Cash on Delivery (COD) poore Bharat mein uplabdh hai. Jab parcel aapke ghar pahuche, tab aap cash ya UPI se pay kar sakte hain.");
+    answers.push("Ji haan! Cash on Delivery (COD) poore Bharat mein uplabdh hai. COD orders par ₹40 extra COD charge lagta hai (delivery charges ke alawa). Jab parcel aapke ghar pahuche, tab aap cash ya UPI se pay kar sakte hain.");
   }
 
   // Return / Quality
@@ -1978,7 +2408,18 @@ export async function processAiShoppingAssistantMessage(
     updateShoppingSession(cleanPhone, session);
 
     const variantList = (prod.variants || []).map((v) => `• ${v.name}: ₹${v.price}`).join("\n");
-    const introText = `Ji bilkul! Hamare paas 100% pure ${prod.name} uplabdh hai:\n\n${variantList}\n\nAapko kaunsa pack aur kitni quantity chahiye ji?`;
+    const introText =
+      detectedLang === "en"
+        ? `Of course! 🌿 We have 100% pure *${prod.name}* available:\n\n${variantList}\n\nWhich pack and quantity would you prefer?`
+        : detectedLang === "hi"
+        ? `बिल्कुल जी! हमारे पास 100% शुद्ध *${prod.name}* उपलब्ध है:\n\n${variantList}\n\nआपको कौन सा पैक और कितनी मात्रा चाहिए जी?`
+        : `Ji bilkul! Hamare paas 100% pure ${prod.name} uplabdh hai:\n\n${variantList}\n\nAapko kaunsa pack aur kitni quantity chahiye ji?`;
+
+    session.lastIntent = "PRODUCT_ENQUIRY";
+    session.lastConfidence = 0.92;
+    session.lastAction = "PRESENT_PRODUCT_VARIANTS";
+    session.lastActionSucceeded = true;
+    updateShoppingSession(cleanPhone, session);
 
     return {
       replyText: introText,
@@ -1988,12 +2429,25 @@ export async function processAiShoppingAssistantMessage(
       orderCreated: false,
       handoffActive: false,
       detectedLanguage: detectedLang,
+      intent: "PRODUCT_ENQUIRY",
+      confidence: 0.92,
+      action: "PRESENT_PRODUCT_VARIANTS",
+      actionSucceeded: true,
     };
   }
 
   // 15. Greetings
   if (detected.isGreeting) {
-    const greeting = `Namaste${session.customerName ? ` ${session.customerName} ji` : ""}! 🙏 Prajnaa Market se connect karne ke liye dhanyawad. Aaj aapko kin pure organic pahadi utpaadon ki zaroorat hai?`;
+    const greeting =
+      detectedLang === "en"
+        ? `Hello${session.customerName ? ` ${session.customerName}` : ""}! 🙏 Thanks for reaching out to Prajnaa Market. How can I help you today?`
+        : detectedLang === "hi"
+        ? `नमस्ते${session.customerName ? ` ${session.customerName} जी` : ""}! 🙏 प्रज्ञा मार्केट में आपका स्वागत है। बताइए आज मैं आपकी क्या सहायता कर सकता हूँ?`
+        : `Namaste${session.customerName ? ` ${session.customerName} ji` : ""}! 🙏 Prajnaa Market se connect karne ke liye dhanyawad. Aaj aapko kis cheez ki zaroorat hai?`;
+    session.lastIntent = "GREETING";
+    session.lastConfidence = 0.95;
+    session.lastAction = "GREET_CUSTOMER";
+    session.lastActionSucceeded = true;
     updateShoppingSession(cleanPhone, session);
     return {
       replyText: greeting,
@@ -2003,21 +2457,39 @@ export async function processAiShoppingAssistantMessage(
       orderCreated: false,
       handoffActive: false,
       detectedLanguage: detectedLang,
+      intent: "GREETING",
+      confidence: 0.95,
+      action: "GREET_CUSTOMER",
+      actionSucceeded: true,
     };
   }
 
-  // 16. Shopkeeper Helpful Fallback
-  const generalReply = "Ji bilkul! Kripya batayein aapko kaunse pahadi utpaad ya jankari ki zaroorat hai, main turant help karta hoon. 🌿";
+  // 16. Context-Aware Smart Fallback (Never sends unrelated product enquiry when order/context exists)
+  const generalReply = buildSmartContextualFallback({
+    language: detectedLang,
+    sessionStage: session.stage,
+    cleanPhone,
+    lastDiscussedProductName: session.lastDiscussedProduct?.name,
+  });
+  const validatedFallback = validateOutgoingReply(generalReply);
+  session.lastIntent = "UNKNOWN_INTENT";
+  session.lastConfidence = 0.4;
+  session.lastAction = "ASK_CONTEXTUAL_CLARIFICATION";
+  session.lastActionSucceeded = true;
   updateShoppingSession(cleanPhone, session);
 
   return {
-    replyText: generalReply,
-    shouldSend: true,
+    replyText: validatedFallback.sanitized,
+    shouldSend: validatedFallback.ok,
     stage: session.stage,
     cartCount: session.pendingCart.length,
     orderCreated: false,
     handoffActive: false,
     detectedLanguage: detectedLang,
+    intent: "UNKNOWN_INTENT",
+    confidence: 0.4,
+    action: "ASK_CONTEXTUAL_CLARIFICATION",
+    actionSucceeded: true,
   };
 }
 
@@ -2081,9 +2553,11 @@ function presentOrderConfirmationSummary(
   detectedLang: SupportedLanguage
 ): ProcessAiMessageResult {
   session.stage = "awaiting_confirmation";
-  const { subtotal, deliveryCharge, totalAmount, shippingBreakdown } = calculateCartSummary(
+  const { subtotal, deliveryCharge, codFee, totalAmount, shippingBreakdown } = calculateCartSummary(
     session.pendingCart,
-    session.deliveryAddress?.pincode
+    session.deliveryAddress?.pincode,
+    undefined,
+    session.paymentPreference || "COD"
   );
   session.awaitingConfirmationOrderTotal = totalAmount;
 
@@ -2104,14 +2578,12 @@ function presentOrderConfirmationSummary(
     .join("\n");
 
   const addressText = session.deliveryAddress?.fullAddress || "WhatsApp chat delivery address";
-  const deliveryText =
-    deliveryCharge === 0
-      ? "FREE (Orders ₹999+)"
-      : `₹${deliveryCharge}${shippingBreakdown?.serviceName ? ` (${shippingBreakdown.serviceName})` : ""}`;
+  const deliveryText = `₹${deliveryCharge}${shippingBreakdown?.serviceName ? ` (${shippingBreakdown.serviceName})` : ""}`;
+  const codLine = codFee > 0 ? `\n• COD Handling Charge: ₹${codFee}` : "";
 
   const summary = `Ji, aapka order confirm karne se pehle details check kar lijiye:\n\n${itemsList}\n\n• Subtotal: ₹${subtotal.toLocaleString(
     "en-IN"
-  )}\n• Delivery Charge: ${deliveryText}\n• Total Amount: ₹${totalAmount.toLocaleString(
+  )}\n• Delivery Charge: ${deliveryText}${codLine}\n• Total Amount: ₹${totalAmount.toLocaleString(
     "en-IN"
   )}\n• Payment Method: Cash on Delivery (COD)\n• Delivery Address: ${addressText}\n\nKya main aapka order confirm kar doon?`;
 
@@ -2131,9 +2603,11 @@ async function finalizeConfirmedOrder(
   params: ProcessAiMessageParams,
   detectedLang: SupportedLanguage
 ): Promise<ProcessAiMessageResult> {
-  const { subtotal, deliveryCharge, totalAmount, shippingBreakdown } = calculateCartSummary(
+  const { subtotal, deliveryCharge, codFee, totalAmount, shippingBreakdown } = calculateCartSummary(
     session.pendingCart,
-    session.deliveryAddress?.pincode
+    session.deliveryAddress?.pincode,
+    undefined,
+    session.paymentPreference || "COD"
   );
   const formattedPhone = session.formattedPhone;
 
@@ -2175,13 +2649,15 @@ async function finalizeConfirmedOrder(
     })),
     subtotal,
     deliveryCharge,
+    codFee,
     amount: totalAmount,
     totalPaise: Math.round(totalAmount * 100),
     shippingPaise: Math.round(deliveryCharge * 100),
+    codFeePaise: Math.round(codFee * 100),
     shippingBreakdown: shippingBreakdown || null,
     shippingService: shippingBreakdown?.service || "india_post",
     shippingServiceName: shippingBreakdown?.serviceName || "India Post Parcel Contractual",
-    rateChartVersion: shippingBreakdown?.rateChartVersion || "2026.11-india-post-official",
+    rateChartVersion: shippingBreakdown?.rateChartVersion || "2026.08-contractual-india-post",
     status: "Processing",
     orderStatus: "Processing",
     paymentStatus: "pending",
@@ -2261,10 +2737,8 @@ async function finalizeConfirmedOrder(
   session.pendingCart = [];
   session.stage = "order_confirmed";
 
-  const deliveryText =
-    deliveryCharge === 0
-      ? "FREE (Orders ₹999+)"
-      : `₹${deliveryCharge.toLocaleString("en-IN")}${shippingBreakdown?.serviceName ? ` (${shippingBreakdown.serviceName})` : " (Shipping Across India)"}`;
+  const deliveryText = `₹${deliveryCharge.toLocaleString("en-IN")}${shippingBreakdown?.serviceName ? ` (${shippingBreakdown.serviceName})` : " (Shipping Across India)"}`;
+  const codLine = codFee > 0 ? `\n• COD Handling Charge: ₹${codFee.toLocaleString("en-IN")}` : "";
 
   const itemsSummary = (orderRecord.items || [])
     .map(
@@ -2285,7 +2759,7 @@ async function finalizeConfirmedOrder(
     `🛒 *Ordered Items:*\n${itemsSummary}\n\n` +
     `──────────────────────────────────────\n` +
     `• Subtotal: ₹${subtotal.toLocaleString("en-IN")}\n` +
-    `• Delivery Charges: ${deliveryText}\n` +
+    `• Delivery Charges: ${deliveryText}${codLine}\n` +
     `• *Grand Total:* ₹${totalAmount.toLocaleString("en-IN")}\n` +
     `──────────────────────────────────────\n\n` +
     `📍 *Delivery Address:*\n${fullAddress}\n\n` +
@@ -2434,7 +2908,7 @@ async function handlePastOrderInvoiceRequest(
   }).join("\n");
 
   const total = targetOrder.amount || (targetOrder.totalPaise ? targetOrder.totalPaise / 100 : 0);
-  const delivery = targetOrder.deliveryCharge || (total >= 999 ? 0 : 50);
+  const delivery = targetOrder.deliveryCharge ?? (targetOrder.shippingPaise ? Math.round(targetOrder.shippingPaise / 100) : 50);
   const subtotal = targetOrder.subtotal || (total - delivery);
 
   const invoice = `📄 *PRAJNAA MARKET — OFFICIAL INVOICE*\n\n• *Order ID:* #${orderNum}\n• *Customer:* ${targetOrder.customerName || "Customer"}\n• *Phone:* ${targetOrder.customerPhone || cleanPhone}\n• *Date:* ${new Date(targetOrder.createdAt || Date.now()).toLocaleDateString("en-IN")}\n\n*Order Items:*\n${itemsText || "1. Himalayan Produce — ₹" + subtotal}\n\n• Subtotal: ₹${subtotal.toLocaleString("en-IN")}\n• Delivery Charge: ₹${delivery}\n• *Total Amount:* ₹${total.toLocaleString("en-IN")}\n• Payment Method: ${targetOrder.paymentMethod || "Cash on Delivery"}\n• Status: ${targetOrder.status || targetOrder.orderStatus || "Processing"}\n\nFSSAI: 20923014000132 | GSTIN: 02ARWPN7184K1Z1\nCentral Hub: Solan, Himachal Pradesh - 173212`;

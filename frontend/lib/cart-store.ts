@@ -87,7 +87,7 @@ export const cartTotals = (
   let shipping =
     customShipping !== undefined
       ? customShipping
-      : subtotal > 999 || subtotal === 0
+      : subtotal === 0
       ? 0
       : 49;
 

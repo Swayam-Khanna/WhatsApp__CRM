@@ -301,7 +301,7 @@ function handleLocalResponse(query: string, context: SearchContext): string {
       queryLower.includes(phrase),
     )
   ) {
-    return `### Shipping & Delivery Policy 🚚\n\n- **Charges**: Flat **₹49** for orders below ₹999. **Free shipping** for orders of ₹999 and above.\n- **Cash on Delivery (COD)**: Available on orders under ₹3,000 for verified pin codes, with an additional **₹40** handling fee.\n- **Delivery Timelines**:\n  - Metro Cities: **2–4 business days**\n  - Tier-2 Cities: **3–6 business days**\n  - Remote Areas: **5–9 business days**\n- **Tracking**: A tracking link is emailed/SMSed once shipped. You can also track online at [Track Order](/track-order).`;
+    return `### Shipping & Delivery Policy 🚚\n\n- **Charges**: Delivery charges apply on all orders based on parcel weight and PIN code per the **India Post / Speed Post Contractual** tariff.\n- **Cash on Delivery (COD)**: Available on orders under ₹3,000 for verified pin codes, with an additional **₹40** handling fee.\n- **Delivery Timelines**:\n  - Metro Cities: **2–4 business days**\n  - Tier-2 Cities: **3–6 business days**\n  - Remote Areas: **5–9 business days**\n- **Tracking**: A tracking link is emailed/SMSed once shipped. You can also track online at [Track Order](/track-order).`;
   }
 
   // 5. Refunds & returns

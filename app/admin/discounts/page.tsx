@@ -73,19 +73,19 @@ export default function AdminDiscountsPage() {
             <div>
               <h3 className="font-display text-xl font-bold text-foreground">Automatic Cart Discounts</h3>
               <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
-                Automatic discounts apply directly in the customer cart without requiring a manual coupon code (e.g. Free shipping above ₹999, Tiered volume bundle savings, or First-order automatic deductions).
+                Automatic discounts apply directly in the customer cart without requiring a manual coupon code (e.g. Tiered volume bundle savings or First-order automatic deductions).
               </p>
             </div>
 
             {/* Current Active Auto Rules */}
             <div className="text-left rounded-2xl border border-border/80 bg-secondary/30 p-4 space-y-3">
               <p className="font-subhead text-[11px] uppercase tracking-[0.14em] text-muted-foreground font-bold">
-                Active Storefront Automatic Rules
+                Active Storefront Shipping & COD Rules
               </p>
               <div className="flex items-center justify-between p-3 rounded-xl bg-background border border-border/60">
                 <div className="space-y-0.5">
-                  <p className="text-xs font-semibold text-foreground">Free Shipping Above ₹999</p>
-                  <p className="text-[11px] text-muted-foreground">Applies automatically to all non-express delivery parcels across India.</p>
+                  <p className="text-xs font-semibold text-foreground">India Post & Speed Post Contractual Shipping + ₹40 COD Fee</p>
+                  <p className="text-[11px] text-muted-foreground">Delivery charges apply on all orders by parcel weight & PIN code; COD carries ₹40 extra.</p>
                 </div>
                 <span className="font-subhead text-[11px] font-bold text-success bg-success/15 px-2.5 py-0.5 rounded-full">
                   Live

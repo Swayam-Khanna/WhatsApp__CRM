@@ -460,21 +460,17 @@ export async function validateStorefrontOrder(
   } else if (body.total_amount !== undefined && Math.abs(Number(body.total_amount) - (subtotal - discount)) <= 2) {
     deliveryCharge = 0;
   } else {
-    if (calculatedSubtotal >= 999) {
-      deliveryCharge = 0;
-    } else {
-      const calcResult = calculateAccurateShipping({
-        items: normalizedItems.map((it) => ({
-          name: it.name,
-          qty: it.quantity,
-          weight: it.weight,
-        })),
-        destinationPincode: extractedPincode,
-        service: "india_post",
-      });
-      deliveryCharge = calcResult.shippingCharge;
-      shippingBreakdown = calcResult;
-    }
+    const calcResult = calculateAccurateShipping({
+      items: normalizedItems.map((it) => ({
+        name: it.name,
+        qty: it.quantity,
+        weight: it.weight,
+      })),
+      destinationPincode: extractedPincode,
+      service: "india_post",
+    });
+    deliveryCharge = calcResult.shippingCharge;
+    shippingBreakdown = calcResult;
   }
 
   const tax = Math.max(0, Number(body.tax ?? body.tax_amount ?? body.taxAmount ?? 0));
@@ -845,10 +841,7 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
       : Math.max(0, totalAmount - (subtotal || totalAmount) + (discount || 0))
   );
 
-  const deliveryChargeText =
-    actualDeliveryCharge === 0
-      ? "FREE (Orders ₹999+)"
-      : `₹${actualDeliveryCharge.toLocaleString("en-IN")} (Shipping Across India)`;
+  const deliveryChargeText = `₹${actualDeliveryCharge.toLocaleString("en-IN")} (Shipping Across India)`;
 
   messageLines.push(
     ``,
@@ -886,7 +879,7 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
       orderContext: {
         customerName: displayCustName,
         orderNumber: crmOrderId,
-        totalAmount: `₹${Math.round(totalAmount).toLocaleString("en-IN")} (${actualDeliveryCharge === 0 ? "FREE Delivery" : `Incl. ₹${actualDeliveryCharge} Delivery`})`,
+        totalAmount: `₹${Math.round(totalAmount).toLocaleString("en-IN")} (Incl. ₹${actualDeliveryCharge} Delivery)`,
         paymentStatus: displayPaymentStatus,
       },
     });

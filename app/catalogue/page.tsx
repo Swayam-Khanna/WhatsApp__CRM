@@ -561,7 +561,7 @@ export default function PremiumCataloguePage() {
   };
 
   // WhatsApp Multi-Item Cart Checkout Dispatcher
-  const shippingCharge = totalCartPrice >= 999 || totalCartPrice === 0 ? 0 : 50;
+  const shippingCharge = totalCartPrice === 0 ? 0 : 50;
   const grandTotalWithShipping = totalCartPrice + shippingCharge;
 
   const handleWhatsAppCheckout = () => {
@@ -575,7 +575,7 @@ export default function PremiumCataloguePage() {
       } catch {}
     }
 
-    const deliveryCharge = totalCartPrice >= 999 || totalCartPrice === 0 ? 0 : 50;
+    const deliveryCharge = totalCartPrice === 0 ? 0 : 50;
     const grandTotal = totalCartPrice + deliveryCharge;
 
     const itemsListText = cart
@@ -597,7 +597,7 @@ export default function PremiumCataloguePage() {
       itemsListText,
       `--------------------------------------`,
       `• Subtotal: ₹${totalCartPrice.toLocaleString("en-IN")}`,
-      `• Delivery Charges: ${deliveryCharge === 0 ? "FREE (Orders ₹999+)" : `₹${deliveryCharge} (India Post Speed Post)`}`,
+      `• Delivery Charges: ₹${deliveryCharge} (India Post / Speed Post Contractual)`,
       `💰 *Grand Total:* ₹${grandTotal.toLocaleString("en-IN")}`,
       `📦 *Fulfillment:* Shipping (Solan Hub, HP)`,
       `--------------------------------------`,
@@ -1242,8 +1242,8 @@ export default function PremiumCataloguePage() {
                     </div>
                     <div className="flex justify-between text-neutral-600">
                       <span>Delivery Charges</span>
-                      <span className="font-semibold text-emerald-700">
-                        {shippingCharge === 0 ? "FREE (Orders ₹999+)" : "₹50 (India Post Speed Post)"}
+                      <span className="font-semibold text-neutral-800">
+                        {shippingCharge === 0 ? "₹0" : `₹${shippingCharge} (India Post / Speed Post)`}
                       </span>
                     </div>
                     <div className="flex justify-between text-sm font-extrabold text-neutral-900 pt-2 border-t border-neutral-200">

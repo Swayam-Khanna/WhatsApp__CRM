@@ -93,6 +93,7 @@ import {
   Headphones,
 } from "lucide-react";
 import { toast } from "sonner";
+import AddProductsToOrderModal from "@/components/crm/AddProductsToOrderModal";
 
 // Type definitions
 interface Message {
@@ -443,6 +444,7 @@ interface Order {
   orderStatus: "Pending" | "Processing" | "Packed" | "Shipped" | "In Transit" | "Out for Delivery" | "Delivering Tomorrow" | "Delivered" | "Cancelled" | "Completed";
   currentLocation?: string;
   date: string;
+  rawCreatedAt?: string | null;
   time?: string;
   items: OrderItem[];
   subtotal: number;
@@ -719,6 +721,37 @@ function markNotifiedEventSeen(eventId: string): void {
 
 function sortCustomersByActivity(list: Customer[]): Customer[] {
   return [...list].sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
+}
+
+function getLatestActiveSignalMs(msgs: any[]): number {
+  if (!Array.isArray(msgs) || msgs.length === 0) return 0;
+  let maxMs = 0;
+  for (const m of msgs) {
+    if (!m) continue;
+    const isInbound = m.direction === "inbound" || m.sender === "customer";
+    // 'delivered' = customer's phone data/WhatsApp is ON and reachable; 'read' = WhatsApp chat actively open
+    const isReachableOrActive = m.status === "delivered" || m.status === "read";
+    if (isInbound || isReachableOrActive) {
+      const ts = new Date(m.updatedAt || m.timestamp || m.createdAt || 0).getTime() || 0;
+      if (ts > maxMs) maxMs = ts;
+    }
+  }
+  return maxMs;
+}
+
+function isCustomerOnline(cust?: Customer | null, msgs?: Message[]): boolean {
+  if (!cust) return false;
+  const activeWindowMs = 10 * 60 * 1000; // 10-minute active window from last inbound, delivered, or read signal
+  if (cust.lastInboundAt && Date.now() - cust.lastInboundAt < activeWindowMs) {
+    return true;
+  }
+  if (Array.isArray(msgs) && msgs.length > 0) {
+    const latestActiveMs = getLatestActiveSignalMs(msgs);
+    if (latestActiveMs && Date.now() - latestActiveMs < activeWindowMs) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function deduplicateAndSanitizeCustomers(custList: Customer[]): Customer[] {
@@ -1359,6 +1392,7 @@ export default function PrajnaaMasterCrmApp() {
   const [ordersFilter, setOrdersFilter] = useState<string>("all");
   const [ordersSearch, setOrdersSearch] = useState<string>("");
   const [showAddOrderModal, setShowAddOrderModal] = useState<boolean>(false);
+  const [addProductsOrderTarget, setAddProductsOrderTarget] = useState<any | null>(null);
   const [createdOrders, setCreatedOrders] = useState<Order[]>([]);
   const [showInvoiceModal, setShowInvoiceModal] = useState<boolean>(false);
 
@@ -2336,8 +2370,7 @@ export default function PrajnaaMasterCrmApp() {
               const latest = custMsgs[custMsgs.length - 1];
               const latestTs = new Date(latest.timestamp || latest.createdAt || 0).getTime() || 0;
               const latestTime = formatShortActivityTime(latestTs) || "Just now";
-              const latestInboundMsg = [...custMsgs].reverse().find((m) => m.direction === "inbound" || m.sender === "customer");
-              const latestInboundTs = latestInboundMsg ? (new Date(latestInboundMsg.timestamp || latestInboundMsg.createdAt || 0).getTime() || 0) : 0;
+              const latestInboundTs = getLatestActiveSignalMs(custMsgs);
 
               if (
                 cust.lastMessageText !== latest.text ||
@@ -2407,8 +2440,7 @@ export default function PrajnaaMasterCrmApp() {
               );
               const latest = msgs[msgs.length - 1];
               const latestTs = new Date(latest.timestamp || latest.createdAt || 0).getTime() || 0;
-              const latestInboundMsg = [...msgs].reverse().find((m) => m.direction === "inbound" || m.sender === "customer");
-              const latestInboundTs = latestInboundMsg ? (new Date(latestInboundMsg.timestamp || latestInboundMsg.createdAt || 0).getTime() || 0) : 0;
+              const latestInboundTs = getLatestActiveSignalMs(msgs);
               const formattedPhone = isRajat ? "+91 70184 90629" : (phoneKey.length === 10 ? `+91 ${phoneKey.slice(0, 5)} ${phoneKey.slice(5)}` : `+${phoneKey}`);
               const namedMsg = msgs.find(
                 (m) => m.customerName && m.customerName !== "Customer" && m.customerName !== "Patron" && !m.customerName.startsWith("Patron (") && !m.customerName.startsWith("+91")
@@ -3678,7 +3710,11 @@ export default function PrajnaaMasterCrmApp() {
           .then(async (res) => {
             const data = await res.json().catch(() => null);
             if (res.ok && data?.success) {
-              toast.success("WhatsApp message dispatched!");
+              if (data.result?.templateFallback) {
+                toast.success("WhatsApp re-engagement template sent! (24h window was closed)");
+              } else {
+                toast.success("WhatsApp message dispatched!");
+              }
               const resolvedId = data.result?.messageId || data.messageRecord?.id;
               setMessagesMap((prev) => {
                 const updated: Record<string, Message[]> = {};
@@ -3810,21 +3846,15 @@ export default function PrajnaaMasterCrmApp() {
       return;
     }
     const amount = currentCustomer.latestOrder?.amount || 0;
-    const amountLine = amount > 0 ? `\nTotal Amount: ₹${amount.toLocaleString("en-IN")}` : "";
-    const paymentPrompt = `Bilkul ji, yeh raha Prajnaa Market official payment QR (Official UPI: prajnaa@upi).${amountLine}\n\nKripya payment karke screenshot share kar dijiye! 🌿`;
-
-    const textMsg: Message = {
-      id: `msg_${Date.now()}`,
-      sender: "business",
-      text: paymentPrompt,
-      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      status: "sent",
-    };
+    const orderNum = currentCustomer.latestOrder?.orderNumber || "";
+    const amountLine = amount > 0 ? `\n• *Total Amount:* ₹${amount.toLocaleString("en-IN")}` : "";
+    const orderLine = orderNum && orderNum !== "INQUIRY-ONLY" ? `\n• *Order ID:* ${orderNum}` : "";
+    const paymentPrompt = `Namaste ${currentCustomer.name} ji! 🙏\n\nKripya Prajnaa Market payment complete karne ke liye yeh UPI QR scan karein:\n\n• *UPI ID:* 7650065690@upi\n• *Account Name:* Neha Sharma${amountLine}${orderLine}\n\nAap Google Pay, PhonePe, Paytm ya BHIM se QR scan karke pay kar sakte hain aur screenshot share kar dijiye! 🌿`;
 
     const qrMsg: Message = {
       id: `msg_qr_${Date.now()}`,
       sender: "business",
-      text: "Prajnaa Market UPI Payment",
+      text: paymentPrompt,
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       isQr: true,
       qrAmount: amount,
@@ -3833,10 +3863,10 @@ export default function PrajnaaMasterCrmApp() {
 
     setMessagesMap((prev) => ({
       ...prev,
-      [selectedCustomerId]: [...(prev[selectedCustomerId] || []), textMsg, qrMsg],
+      [selectedCustomerId]: [...(prev[selectedCustomerId] || []), qrMsg],
     }));
 
-    // Dispatch payment prompt directly to customer's WhatsApp
+    // Dispatch real scannable QR image (with amount pre-filled) directly to customer's WhatsApp
     if (currentCustomer.phone) {
       fetch("/api/crm/messages", {
         method: "POST",
@@ -3844,20 +3874,24 @@ export default function PrajnaaMasterCrmApp() {
         body: JSON.stringify({
           to: currentCustomer.phone,
           text: paymentPrompt,
+          type: "payment_qr",
+          amountInr: amount,
+          orderNumber: orderNum !== "INQUIRY-ONLY" ? orderNum : undefined,
+          customerName: currentCustomer.name,
           customerId: selectedCustomerId,
         }),
       })
         .then(async (res) => {
           const data = await res.json().catch(() => null);
           if (res.ok && data?.success) {
-            toast.success("Prajnaa UPI QR & Payment prompt dispatched to WhatsApp!");
+            toast.success("Real Payment QR (with total amount) dispatched to WhatsApp!");
           } else {
-            toast.error(data?.error || "Failed to deliver UPI details to customer's WhatsApp");
+            toast.error(data?.error || "Failed to deliver Payment QR to customer's WhatsApp");
           }
         })
         .catch(console.error);
     } else {
-      toast.success("Prajnaa UPI QR Card sent to customer!");
+      toast.success("Prajnaa UPI QR Card added to chat!");
     }
   };
 
@@ -4531,10 +4565,11 @@ export default function PrajnaaMasterCrmApp() {
           customerName: ord.customerName || "Customer",
           customerPhone: ord.customerPhone || "",
           customerEmail: ord.customerEmail || "",
-          itemsCount: Array.isArray(ord.items) && ord.items.length > 0 ? ord.items.length : 1,
+          itemsCount: ord.itemsCount || (Array.isArray(ord.items) && ord.items.length > 0 ? ord.items.reduce((s: number, it: any) => s + Math.max(1, Number(it.quantity ?? it.qty ?? 1)), 0) : 1),
           amount: orderTotal,
           paymentStatus: (ord.paymentStatus === "paid" ? "Paid" : "Pending") as any,
           orderStatus: mappedStatus,
+          rawCreatedAt: ord.createdAt || ord.updatedAt || null,
           date: ord.createdAt
             ? new Date(ord.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
             : "Today",
@@ -4620,7 +4655,11 @@ export default function PrajnaaMasterCrmApp() {
       }
     });
 
-    return Array.from(map.values());
+    return Array.from(map.values()).sort((a: any, b: any) => {
+      const timeA = new Date(a.rawCreatedAt || a.createdAt || a.date || 0).getTime() || 0;
+      const timeB = new Date(b.rawCreatedAt || b.createdAt || b.date || 0).getTime() || 0;
+      return timeB - timeA;
+    });
   }, [createdOrders, crmOrders, customers]);
 
   // Real-Time Dynamic Dashboard Analytics computed 100% from actual orders
@@ -7802,7 +7841,7 @@ export default function PrajnaaMasterCrmApp() {
                   ) : (
                     filteredCustomers.map((cust) => {
                     const isSelected = cust.id === selectedCustomerId;
-                    const isOnline = Boolean(cust.lastInboundAt && Date.now() - cust.lastInboundAt < 15 * 60 * 1000);
+                    const isOnline = isCustomerOnline(cust, messagesMap[cust.id]);
                     const chatPreview =
                       cust.lastMessageText && !cust.lastMessageText.startsWith("📦 Order #")
                         ? cust.lastMessageText
@@ -7823,18 +7862,25 @@ export default function PrajnaaMasterCrmApp() {
                       >
                         <div className="relative shrink-0" title={isOnline ? "Online (Active on WhatsApp)" : "Offline"}>
                           {cust.avatar ? (
-                            <img src={cust.avatar} alt={cust.name} className="h-10 w-10 rounded-full object-cover border border-neutral-200" />
+                            <img
+                              src={cust.avatar}
+                              alt={cust.name}
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).style.display = "none";
+                              }}
+                              className="h-10 w-10 rounded-full object-cover border border-neutral-200"
+                            />
                           ) : (
                             <div className="h-10 w-10 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center border border-emerald-200">
                               {cust.name.split(" ").map((n) => n[0]).join("").slice(0, 2)}
                             </div>
                           )}
-                          {isOnline && (
-                            <span
-                              className="absolute bottom-0 right-0 h-3 w-3 bg-emerald-500 rounded-full border-2 border-white shadow-2xs"
-                              title="Online"
-                            />
-                          )}
+                          <span
+                            className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white shadow-2xs ${
+                              isOnline ? "bg-emerald-500" : "bg-red-500"
+                            }`}
+                            title={isOnline ? "Online" : "Offline"}
+                          />
                         </div>
 
                         <div className="flex-1 min-w-0">
@@ -7876,25 +7922,30 @@ export default function PrajnaaMasterCrmApp() {
                     </button>
 
                     {(() => {
-                      const isCurrentOnline = Boolean(
-                        currentCustomer?.lastInboundAt && Date.now() - currentCustomer.lastInboundAt < 15 * 60 * 1000
-                      );
+                      const isCurrentOnline = isCustomerOnline(currentCustomer, messagesMap[currentCustomer.id]);
                       return (
                         <>
                           <div className="relative" title={isCurrentOnline ? "Online (Active on WhatsApp)" : "Offline"}>
                             {currentCustomer?.avatar ? (
-                              <img src={currentCustomer.avatar} alt={currentCustomer.name} className="h-9 w-9 md:h-10 md:w-10 rounded-full object-cover border border-neutral-200 shadow-2xs" />
+                              <img
+                                src={currentCustomer.avatar}
+                                alt={currentCustomer.name}
+                                onError={(e) => {
+                                  (e.currentTarget as HTMLImageElement).style.display = "none";
+                                }}
+                                className="h-9 w-9 md:h-10 md:w-10 rounded-full object-cover border border-neutral-200 shadow-2xs"
+                              />
                             ) : (
                               <div className="h-9 w-9 md:h-10 md:w-10 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center">
                                 {currentCustomer.name.split(" ").map((n) => n[0]).join("").slice(0, 2)}
                               </div>
                             )}
-                            {isCurrentOnline && (
-                              <span
-                                className="absolute bottom-0 right-0 h-3 w-3 bg-emerald-500 rounded-full border-2 border-white shadow-2xs"
-                                title="Online"
-                              />
-                            )}
+                            <span
+                              className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white shadow-2xs ${
+                                isCurrentOnline ? "bg-emerald-500" : "bg-red-500"
+                              }`}
+                              title={isCurrentOnline ? "Online" : "Offline"}
+                            />
                           </div>
 
                           <div>
@@ -7908,9 +7959,9 @@ export default function PrajnaaMasterCrmApp() {
                             </div>
                             <div className="flex items-center gap-1.5">
                               <span className="text-[10px] md:text-[11px] text-neutral-500 font-mono">{currentCustomer.phone}</span>
-                              {isCurrentOnline && (
-                                <span className="text-[10px] font-semibold text-emerald-600">• Online</span>
-                              )}
+                              <span className={`text-[10px] font-semibold ${isCurrentOnline ? "text-emerald-600" : "text-red-500"}`}>
+                                • {isCurrentOnline ? "Online" : "Offline"}
+                              </span>
                             </div>
                           </div>
                         </>
@@ -8407,30 +8458,18 @@ export default function PrajnaaMasterCrmApp() {
                           </div>
 
                           <div className="flex flex-col items-center justify-center p-3 bg-neutral-50 rounded-xl border border-neutral-200">
-                            <svg viewBox="0 0 100 100" className="w-36 h-36">
-                              <rect x="5" y="5" width="25" height="25" rx="2" fill="#0E382B" />
-                              <rect x="9" y="9" width="17" height="17" rx="1" fill="#FFFFFF" />
-                              <rect x="13" y="13" width="9" height="9" fill="#0E382B" />
-                              <rect x="70" y="5" width="25" height="25" rx="2" fill="#0E382B" />
-                              <rect x="74" y="9" width="17" height="17" rx="1" fill="#FFFFFF" />
-                              <rect x="78" y="13" width="9" height="9" fill="#0E382B" />
-                              <rect x="5" y="70" width="25" height="25" rx="2" fill="#0E382B" />
-                              <rect x="9" y="74" width="17" height="17" rx="1" fill="#FFFFFF" />
-                              <rect x="13" y="78" width="9" height="9" fill="#0E382B" />
-                              <rect x="35" y="10" width="5" height="5" fill="#0E382B" />
-                              <rect x="45" y="10" width="5" height="5" fill="#0E382B" />
-                              <rect x="55" y="10" width="5" height="5" fill="#0E382B" />
-                              <rect x="35" y="35" width="15" height="15" fill="#0E382B" />
-                              <rect x="55" y="35" width="5" height="5" fill="#0E382B" />
-                              <rect x="65" y="35" width="5" height="5" fill="#0E382B" />
-                              <rect x="75" y="35" width="5" height="5" fill="#0E382B" />
-                              <rect x="35" y="70" width="5" height="5" fill="#0E382B" />
-                              <rect x="55" y="70" width="5" height="5" fill="#0E382B" />
-                              <rect x="70" y="70" width="10" height="5" fill="#0E382B" />
-                              <rect x="35" y="80" width="10" height="5" fill="#0E382B" />
-                              <rect x="65" y="80" width="5" height="5" fill="#0E382B" />
-                            </svg>
-                            <p className="font-mono font-bold text-xs text-neutral-800 mt-2">prajnaa@upi</p>
+                            <img
+                              src={`/api/crm/payment-qr?amount=${msg.qrAmount || 0}`}
+                              alt="Prajnaa Market UPI Payment QR"
+                              className="w-40 h-40 object-contain rounded-lg bg-white p-1 border border-neutral-200"
+                            />
+                            <p className="font-mono font-bold text-xs text-neutral-900 mt-2">7650065690@upi</p>
+                            <p className="text-[11px] font-semibold text-neutral-600">Neha Sharma</p>
+                            {msg.qrAmount && msg.qrAmount > 0 ? (
+                              <p className="text-xs font-extrabold text-emerald-700 mt-1">
+                                Amount: ₹{Number(msg.qrAmount).toLocaleString("en-IN")}
+                              </p>
+                            ) : null}
                           </div>
 
                           <div className="flex items-center justify-center gap-3 pt-1 border-t border-neutral-100">
@@ -9977,6 +10016,7 @@ export default function PrajnaaMasterCrmApp() {
             setIsEditingStatusTemplate={setIsEditingStatusTemplate}
             setShowStatusModal={setShowStatusModal}
             setActiveNav={setActiveNav}
+            onOpenAddProductsModal={(ord) => setAddProductsOrderTarget(ord)}
           />
         )}
 
@@ -12958,6 +12998,145 @@ export default function PrajnaaMasterCrmApp() {
           </div>
         </div>
       )}
+
+      {/* ========================================================= */}
+      {/* 5B. ADD PRODUCTS TO EXISTING ORDER MODAL                  */}
+      {/* ========================================================= */}
+      <AddProductsToOrderModal
+        isOpen={Boolean(addProductsOrderTarget)}
+        onClose={() => setAddProductsOrderTarget(null)}
+        order={addProductsOrderTarget}
+        products={productsList}
+        onOrderUpdated={(updatedOrder, messageRecord) => {
+          const cleanNum = String(updatedOrder.orderNumber || updatedOrder.id || "").replace(/^#/, "");
+          const formattedOrderNum = `#${cleanNum}`;
+          const newTotal = Number(updatedOrder.amount ?? Math.round((updatedOrder.totalPaise || 0) / 100));
+          const newSubtotal = Number(Math.round((updatedOrder.subtotalPaise || 0) / 100)) || newTotal;
+          const newItems = Array.isArray(updatedOrder.items)
+            ? updatedOrder.items.map((it: any) => ({
+                name: it.productName || it.name || "Product",
+                weight: it.variantName || it.weight || "Standard Pack",
+                qty: Math.max(1, Number(it.quantity ?? it.qty ?? 1)),
+                price: Number(it.price ?? Math.round((it.unitPricePaise || 0) / 100)),
+                total: Number(it.total ?? Math.round((it.totalPaise || 0) / 100)),
+                image: it.image || "🌾",
+              }))
+            : [];
+          const newItemsCount = Number(updatedOrder.itemsCount || newItems.reduce((s: number, i: any) => s + i.qty, 0));
+
+          // 0. Update crmOrders immediately so unifiedOrders & OrdersView reflect new items & price right away
+          setCrmOrders((prev) => {
+            const existsInCrm = prev.some(
+              (o) => String(o.orderNumber || o.id || "").replace(/^#/, "") === cleanNum
+            );
+            if (existsInCrm) {
+              return prev.map((o) =>
+                String(o.orderNumber || o.id || "").replace(/^#/, "") === cleanNum
+                  ? {
+                      ...o,
+                      ...updatedOrder,
+                      orderNumber: cleanNum,
+                      items: updatedOrder.items,
+                      itemsCount: newItemsCount,
+                      subtotalPaise: updatedOrder.subtotalPaise,
+                      totalPaise: updatedOrder.totalPaise,
+                      amount: newTotal,
+                      totalAmount: newTotal,
+                      updatedAt: updatedOrder.updatedAt || new Date().toISOString(),
+                    }
+                  : o
+              );
+            }
+            return [updatedOrder, ...prev];
+          });
+
+          // 1. Update createdOrders if present
+          setCreatedOrders((prev) => {
+            const next = prev.map((o) =>
+              String(o.orderNumber || o.id || "").replace(/^#/, "") === cleanNum
+                ? {
+                    ...o,
+                    items: newItems,
+                    itemsCount: newItemsCount,
+                    subtotal: newSubtotal,
+                    amount: newTotal,
+                  }
+                : o
+            );
+            try {
+              localStorage.setItem("prajnaa_crm_orders", JSON.stringify(next));
+            } catch {}
+            return next;
+          });
+
+          // 2. Update customers' latestOrder & totalSpent
+          setCustomers((prev) =>
+            prev.map((c) => {
+              const custOrdNum = String(c.latestOrder?.orderNumber || c.latestOrder?.id || "").replace(/^#/, "");
+              if (custOrdNum !== cleanNum) return c;
+              const prevAmt = Number(c.latestOrder?.amount || 0);
+              const diff = newTotal - prevAmt;
+              return {
+                ...c,
+                totalSpent: Math.max(0, Number(c.totalSpent || 0) + diff),
+                latestOrder: {
+                  ...c.latestOrder,
+                  items: newItems,
+                  itemsCount: newItemsCount,
+                  subtotal: newSubtotal,
+                  amount: newTotal,
+                },
+                ...(messageRecord
+                  ? {
+                      lastMessageText: messageRecord.text,
+                      lastMessageTime: "Just now",
+                      lastActivityAt: Date.now(),
+                    }
+                  : {}),
+              };
+            })
+          );
+
+          // 3. Update selectedOrderForView if currently open
+          setSelectedOrderForView((prev) =>
+            String(prev?.orderNumber || prev?.id || "").replace(/^#/, "") === cleanNum
+              ? {
+                  ...prev,
+                  items: newItems,
+                  itemsCount: newItemsCount,
+                  subtotal: newSubtotal,
+                  amount: newTotal,
+                }
+              : prev
+          );
+
+          // 4. Append sent WhatsApp update message to inbox thread if dispatched
+          if (messageRecord) {
+            const targetPhone10 = String(updatedOrder.customerPhone || messageRecord.to || "").replace(/\D/g, "").slice(-10);
+            const matchingCust = customersRef.current.find(
+              (c) => (c.phone || "").replace(/\D/g, "").slice(-10) === targetPhone10
+            );
+            const targetId = matchingCust?.id || (targetPhone10 ? `cust_wa_${targetPhone10}` : "");
+            if (targetId) {
+              setMessagesMap((prevMap) => ({
+                ...prevMap,
+                [targetId]: [
+                  ...(prevMap[targetId] || []),
+                  {
+                    id: messageRecord.id,
+                    sender: "business",
+                    text: messageRecord.text,
+                    time: "Just now",
+                    status: messageRecord.status || "sent",
+                    error: messageRecord.error,
+                    isAutomated: true,
+                  },
+                ],
+              }));
+            }
+          }
+        }}
+      />
 
       {/* ========================================================= */}
       {/* 6. UPDATE STATUS MODAL                                    */}

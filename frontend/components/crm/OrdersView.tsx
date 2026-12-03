@@ -31,6 +31,7 @@ interface OrdersViewProps {
   setIsEditingStatusTemplate: (edit: boolean) => void;
   setShowStatusModal: (show: boolean) => void;
   setActiveNav: (nav: string) => void;
+  onOpenAddProductsModal?: (order: any) => void;
 }
 
 export default function OrdersView({
@@ -51,6 +52,7 @@ export default function OrdersView({
   setIsEditingStatusTemplate,
   setShowStatusModal,
   setActiveNav,
+  onOpenAddProductsModal,
 }: OrdersViewProps) {
   const ordersGhostSuffix = useMemo(() => {
     if (!ordersSearch.trim()) return "";
@@ -109,7 +111,7 @@ export default function OrdersView({
             onClick={() => setShowAddOrderModal(true)}
             className="px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer"
           >
-            <Plus className="h-4 w-4" /> + Create Order
+            <Plus className="h-4 w-4" /> Create Order
           </button>
         </div>
       </div>
@@ -151,7 +153,7 @@ export default function OrdersView({
         </div>
 
         {/* Search Box */}
-        <div className="relative min-w-[220px] max-w-xs w-full sm:w-auto">
+        <div className="relative min-w-[240px] sm:w-[270px] w-full">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-neutral-400 pointer-events-none z-10" />
           <input
             type="text"
@@ -191,17 +193,17 @@ export default function OrdersView({
       {/* Orders Table */}
       <div className="bg-white rounded-2xl border border-neutral-200/80 shadow-2xs overflow-hidden">
         <div className="overflow-x-auto w-full overscroll-x-contain scrollbar-thin">
-          <table className="w-full min-w-[960px] text-left text-xs">
+          <table className="w-full min-w-[1060px] text-left text-xs">
             <thead className="bg-neutral-50 text-neutral-500 border-b border-neutral-200/80 text-[11px] uppercase tracking-wider font-semibold">
               <tr>
-                <th className="p-3.5 font-bold whitespace-nowrap">Order ID</th>
-                <th className="p-3.5 font-bold whitespace-nowrap">Customer</th>
-                <th className="p-3.5 font-bold whitespace-nowrap">Items</th>
-                <th className="p-3.5 font-bold whitespace-nowrap">Amount</th>
-                <th className="p-3.5 font-bold text-center whitespace-nowrap">Payment</th>
-                <th className="p-3.5 font-bold text-center whitespace-nowrap">Status</th>
-                <th className="p-3.5 font-bold text-center whitespace-nowrap">Date</th>
-                <th className="p-3.5 font-bold text-right whitespace-nowrap">Actions</th>
+                <th className="py-3 px-3 font-bold whitespace-nowrap">Order ID</th>
+                <th className="py-3 px-3 font-bold whitespace-nowrap">Customer</th>
+                <th className="py-3 px-3 font-bold whitespace-nowrap">Items</th>
+                <th className="py-3 px-3 font-bold whitespace-nowrap">Amount</th>
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">Payment</th>
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">Status</th>
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">Date</th>
+                <th className="py-3 px-3 font-bold text-right whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100">
@@ -244,29 +246,37 @@ export default function OrdersView({
                       key={ord.orderNumber}
                       className="hover:bg-neutral-50/70 transition"
                     >
-                      <td className="p-3.5 font-mono font-bold text-neutral-900 whitespace-nowrap">
+                      <td className="py-3 px-3 font-mono font-bold text-neutral-900 whitespace-nowrap">
                         <span className="text-emerald-700">{ord.orderNumber}</span>
                       </td>
-                      <td className="p-3.5">
-                        <div className="font-semibold text-neutral-900">{ord.customerName || "Customer"}</div>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="font-semibold text-neutral-900 truncate max-w-[150px]">{ord.customerName || "Customer"}</div>
                         {ord.customerPhone && (
-                          <div className="text-[11px] text-neutral-400 font-mono">{ord.customerPhone}</div>
+                          <div className="text-[11px] text-neutral-400 font-mono whitespace-nowrap">{ord.customerPhone}</div>
                         )}
                       </td>
-                      <td className="p-3.5 text-neutral-600">
+                      <td className="py-3 px-3 text-neutral-600 min-w-[190px] max-w-[240px]">
                         {ord.items && ord.items.length > 0 ? (
-                          <span title={ord.items.map((i: any) => `${i.name} (${i.qty})`).join(", ")}>
-                            {ord.items[0]?.name}
-                            {ord.items.length > 1 ? ` +${ord.items.length - 1} more` : ""}
-                          </span>
+                          <div
+                            className="flex items-center gap-1.5 min-w-0"
+                            title={ord.items.map((i: any) => `${i.name} (×${i.qty || i.quantity || 1})`).join(", ")}
+                          >
+                            <span className="truncate">
+                              {ord.items[0]?.name}
+                              {ord.items.length > 1 ? ` +${ord.items.length - 1} more` : ""}
+                            </span>
+                            <span className="shrink-0 whitespace-nowrap text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-full border border-emerald-200/60">
+                              {ord.items.reduce((s: number, it: any) => s + Math.max(1, Number(it.qty ?? it.quantity ?? 1)), 0)} pcs
+                            </span>
+                          </div>
                         ) : (
-                          `${ord.itemsCount || 1} items`
+                          <span className="whitespace-nowrap">{ord.itemsCount || 1} items</span>
                         )}
                       </td>
-                      <td className="p-3.5 font-bold text-neutral-900 whitespace-nowrap">
+                      <td className="py-3 px-3 font-bold text-neutral-900 whitespace-nowrap">
                         ₹{Number(ord.amount || 0).toLocaleString("en-IN")}
                       </td>
-                      <td className="p-3.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <td className="py-3 px-3 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         {String(ord.paymentStatus || "").toLowerCase() === "paid" ? (
                           <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 inline-flex items-center gap-1 select-none pointer-events-none">
                             <Check className="h-3 w-3" /> Paid
@@ -285,15 +295,28 @@ export default function OrdersView({
                           </button>
                         )}
                       </td>
-                      <td className="p-3.5 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        <span className={`inline-flex flex-row items-center justify-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border whitespace-nowrap select-none pointer-events-none shadow-3xs leading-none ${statusBadgeClass}`}>
+                      <td className="py-3 px-3 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                        <span className={`inline-flex flex-row items-center justify-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap select-none pointer-events-none shadow-3xs leading-none ${statusBadgeClass}`}>
                           <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0"></span>
                           <span>{ord.orderStatus || "Pending"}</span>
                         </span>
                       </td>
-                      <td className="p-3.5 text-neutral-500 whitespace-nowrap text-center">{ord.date}</td>
-                      <td className="p-3.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center justify-end gap-2">
+                      <td className="py-3 px-3 text-neutral-500 whitespace-nowrap text-center">{ord.date}</td>
+                      <td className="py-3 px-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-1.5">
+                          {/* 0. Update Order (Add Products) Button */}
+                          {onOpenAddProductsModal && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenAddProductsModal(ord)}
+                              title="Update order & add multiple products"
+                              className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-bold transition flex items-center gap-1 shadow-2xs cursor-pointer"
+                            >
+                              <Plus className="h-3 w-3 text-amber-700 shrink-0" />
+                              <span>Update</span>
+                            </button>
+                          )}
+
                           {/* 1. Tracking ID Button */}
                           <button
                             type="button"
@@ -303,14 +326,14 @@ export default function OrdersView({
                               setShowTrackingModal(true);
                             }}
                             title={ord.trackingNumber ? `Consignment: ${ord.trackingNumber}` : "Add / Edit Tracking ID"}
-                            className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer ${
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition flex items-center gap-1 shadow-2xs cursor-pointer ${
                               ord.trackingNumber
                                 ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
                                 : "border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800"
                             }`}
                           >
-                            <Tag className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                            <span className="font-mono text-[11px] truncate max-w-[120px]">
+                            <Tag className="h-3 w-3 text-emerald-600 shrink-0" />
+                            <span className="font-mono text-[11px] truncate max-w-[100px]">
                               {ord.trackingNumber ? ord.trackingNumber : "Tracking ID"}
                             </span>
                           </button>
@@ -326,9 +349,9 @@ export default function OrdersView({
                               setShowStatusModal(true);
                             }}
                             title="Change Order Status & Shipping Updates"
-                            className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition flex items-center gap-1 shadow-2xs cursor-pointer"
                           >
-                            <Truck className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                            <Truck className="h-3 w-3 text-emerald-700 shrink-0" />
                             <span>Shipping</span>
                           </button>
 
@@ -340,9 +363,9 @@ export default function OrdersView({
                               setActiveNav("order_details");
                             }}
                             title="View Order Details & Invoice"
-                            className="px-3 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-[11px] font-bold transition flex items-center gap-1 shadow-2xs cursor-pointer"
                           >
-                            <Eye className="h-3.5 w-3.5 shrink-0" />
+                            <Eye className="h-3 w-3 shrink-0" />
                             <span>View</span>
                           </button>
                         </div>

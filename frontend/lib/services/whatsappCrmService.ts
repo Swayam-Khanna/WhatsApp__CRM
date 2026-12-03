@@ -112,9 +112,9 @@ export const PRAJNAA_WHATSAPP_CONFIG = {
   businessNumberClean: "918091265690",
   businessName: "Prajnaa Market",
   tagline: "Pure Himalayan Produce • Direct from Mountain Farmers",
-  upiId: "8091265690@okbizaxis",
+  upiId: "7650065690@upi",
   bankDetails: {
-    accountName: "Prajnaa Farm Produce Pvt Ltd",
+    accountName: "Neha Sharma",
     accountNumber: "91809126569001",
     bankName: "HDFC Bank",
     ifsc: "HDFC0001824",
@@ -604,13 +604,11 @@ class WhatsAppCrmService {
     }
   }
 
-  // Generate UPI QR link for Prajnaa Market
-  generateUpiIntent(orderNumber: string, amountInr: number): string {
-    const cleanPaise = Math.round(amountInr * 100);
-    const amountStr = (cleanPaise / 100).toFixed(2);
-    const payeeName = encodeURIComponent("Prajnaa Market");
+  // Generate UPI QR link for Prajnaa Market (without pre-filled amount)
+  generateUpiIntent(orderNumber: string, _amountInr: number): string {
+    const payeeName = encodeURIComponent(PRAJNAA_WHATSAPP_CONFIG.bankDetails.accountName);
     const note = encodeURIComponent(`Order ${orderNumber}`);
-    return `upi://pay?pa=${PRAJNAA_WHATSAPP_CONFIG.upiId}&pn=${payeeName}&am=${amountStr}&cu=INR&tn=${note}`;
+    return `upi://pay?pa=${PRAJNAA_WHATSAPP_CONFIG.upiId}&pn=${payeeName}&cu=INR&tn=${note}`;
   }
 }
 

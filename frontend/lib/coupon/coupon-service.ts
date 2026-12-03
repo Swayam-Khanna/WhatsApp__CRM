@@ -353,7 +353,7 @@ export function applyCoupon(
   const currentShipping =
     cart.shippingCost !== undefined
       ? cart.shippingCost
-      : cartSubtotal > 999 || cartSubtotal === 0
+      : cartSubtotal === 0
       ? 0
       : 49;
 

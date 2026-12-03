@@ -6,7 +6,7 @@ import {
   reportPostgresSuccess,
 } from "../../../../backend/db.ts";
 import { crmOrders } from "../../../../backend/schema/crm.ts";
-import { desc } from "drizzle-orm";
+import { desc, eq, or } from "drizzle-orm";
 import { getDatabase } from "../../../../lib/mongodb.ts";
 import {
   sendWhatsAppTextMessage,
@@ -26,7 +26,7 @@ export const dynamic = "force-dynamic";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, x-crm-api-key, x-crm-integration-secret, Authorization",
   "Access-Control-Max-Age": "86400",
 };
@@ -106,8 +106,16 @@ export async function GET() {
         const prodData = await prodRes.json();
         if (Array.isArray(prodData.orders)) {
           prodOrders = prodData.orders;
+          const existingByNum = new Map(
+            storedOrders.map((so: any) => [String(so.orderNumber || so.id || "").trim(), so])
+          );
           prodOrders.forEach((ro: any) => {
-            if (ro && (ro.orderNumber || ro.id)) {
+            const num = String(ro?.orderNumber || ro?.id || "").trim();
+            if (!num) return;
+            const localOrd = existingByNum.get(num);
+            const roTime = new Date(ro.updatedAt || ro.createdAt || 0).getTime() || 0;
+            const localTime = localOrd ? (new Date(localOrd.updatedAt || localOrd.createdAt || 0).getTime() || 0) : 0;
+            if (!localOrd || roTime >= localTime) {
               saveStoredOrder(ro);
             }
           });
@@ -121,26 +129,26 @@ export async function GET() {
   // Deduplicate orders by orderNumber / id
   const orderMap = new Map<string, any>();
 
-  // Order of precedence: PostgreSQL > MongoDB > Production Cloud > Persistent Disk Store
-  storedOrders.forEach((o) => {
+  const upsertNewerOrder = (o: any) => {
     const num = (o.orderNumber || o.id || "").toString().trim();
-    if (num) orderMap.set(num, o);
-  });
+    if (!num) return;
+    const prev = orderMap.get(num);
+    if (!prev) {
+      orderMap.set(num, o);
+      return;
+    }
+    const prevTime = new Date(prev.updatedAt || prev.createdAt || 0).getTime() || 0;
+    const nextTime = new Date(o.updatedAt || o.createdAt || 0).getTime() || 0;
+    if (nextTime >= prevTime) {
+      orderMap.set(num, { ...prev, ...o });
+    }
+  };
 
-  prodOrders.forEach((o) => {
-    const num = (o.orderNumber || o.id || "").toString().trim();
-    if (num) orderMap.set(num, { ...orderMap.get(num), ...o });
-  });
-
-  mongoOrders.forEach((o) => {
-    const num = (o.orderNumber || o.id || "").toString().trim();
-    if (num) orderMap.set(num, { ...orderMap.get(num), ...o });
-  });
-
-  pgOrders.forEach((o) => {
-    const num = (o.orderNumber || o.id || "").toString().trim();
-    if (num) orderMap.set(num, { ...orderMap.get(num), ...o });
-  });
+  // Merge orders keeping whichever source has the newest updatedAt timestamp
+  storedOrders.forEach(upsertNewerOrder);
+  prodOrders.forEach(upsertNewerOrder);
+  mongoOrders.forEach(upsertNewerOrder);
+  pgOrders.forEach(upsertNewerOrder);
 
   const merged = Array.from(orderMap.values());
   const payload = {
@@ -700,6 +708,344 @@ export async function POST(req: Request) {
     console.error("[CRM Orders POST Error]:", err);
     return Response.json(
       { error: "Internal Server Error: Failed to process order", code: "INTERNAL_ERROR", details: err?.message },
+      { status: 500, headers: CORS_HEADERS }
+    );
+  }
+}
+
+/**
+ * PATCH /api/crm/orders
+ * Adds one or more products to an existing order, recalculates item counts and bill totals,
+ * persists across Disk Store, PostgreSQL & MongoDB, and optionally sends an updated WhatsApp bill.
+ */
+export async function PATCH(req: Request) {
+  try {
+    const body = await req.json();
+    const rawOrderId = String(body.orderId || body.orderNumber || body.id || "").trim();
+    const cleanOrderId = rawOrderId.replace(/^#/, "");
+    const addedItems: Array<{
+      productId?: string;
+      name: string;
+      variantName?: string | null;
+      sku?: string;
+      qty?: number;
+      quantity?: number;
+      price: number;
+    }> = Array.isArray(body.addedItems) ? body.addedItems : [];
+    const sendWhatsAppNotification = Boolean(body.sendWhatsAppNotification);
+
+    if (!cleanOrderId || addedItems.length === 0) {
+      return Response.json(
+        { success: false, error: "orderId and at least one addedItem are required." },
+        { status: 400, headers: CORS_HEADERS }
+      );
+    }
+
+    let mongoDb: any = null;
+    try {
+      mongoDb = await getDatabase();
+    } catch {}
+
+    // 1. Locate existing order across MongoDB, PostgreSQL, Disk Store, or fallback snapshot
+    let existingOrder: any = null;
+    if (mongoDb) {
+      try {
+        existingOrder = await mongoDb.collection("crm_orders").findOne({
+          $or: [
+            { orderNumber: cleanOrderId },
+            { id: cleanOrderId },
+            { orderNumber: `#${cleanOrderId}` },
+            { id: `#${cleanOrderId}` },
+          ],
+        });
+      } catch {}
+    }
+
+    if (!existingOrder && isPostgresAvailable()) {
+      try {
+        const pgRows = await pgDb
+          .select()
+          .from(crmOrders)
+          .where(or(eq(crmOrders.orderNumber, cleanOrderId), eq(crmOrders.id, cleanOrderId)))
+          .limit(1);
+        if (pgRows.length > 0) {
+          existingOrder = pgRows[0];
+        }
+      } catch {}
+    }
+
+    if (!existingOrder) {
+      const stored = getStoredOrders();
+      existingOrder = stored.find(
+        (o: any) =>
+          String(o.orderNumber || "").replace(/^#/, "") === cleanOrderId ||
+          String(o.id || "").replace(/^#/, "") === cleanOrderId
+      );
+    }
+
+    if (!existingOrder && body.fallbackOrder) {
+      existingOrder = body.fallbackOrder;
+    }
+
+    if (!existingOrder) {
+      return Response.json(
+        { success: false, error: `Order #${cleanOrderId} not found.` },
+        { status: 404, headers: CORS_HEADERS }
+      );
+    }
+
+    // 2. Normalize existing items & merge newly added products
+    const mergedItems: any[] = Array.isArray(existingOrder.items)
+      ? existingOrder.items.map((it: any) => {
+          const qty = Math.max(1, Number(it.quantity ?? it.qty ?? 1));
+          const unitPrice = Number(
+            it.unitPricePaise ? it.unitPricePaise / 100 : (it.price ?? it.unitPrice ?? 0)
+          );
+          const lineTotal = Number(
+            it.totalPaise ? it.totalPaise / 100 : (it.lineTotal ?? it.total ?? unitPrice * qty)
+          );
+          return {
+            ...it,
+            name: it.productName || it.name || "Product",
+            productName: it.productName || it.name || "Product",
+            variantName: it.variantName || it.weight || null,
+            quantity: qty,
+            qty,
+            price: unitPrice,
+            unitPrice,
+            unitPricePaise: Math.round(unitPrice * 100),
+            total: lineTotal,
+            lineTotal,
+            totalPaise: Math.round(lineTotal * 100),
+          };
+        })
+      : [];
+
+    const newlyAddedSummary: Array<{ name: string; variantName?: string | null; qty: number; price: number; total: number }> = [];
+
+    for (const add of addedItems) {
+      const addName = String(add.name || "").trim();
+      const addQty = Math.max(1, Number(add.qty ?? add.quantity ?? 1));
+      const addPrice = Math.max(0, Number(add.price || 0));
+      if (!addName) continue;
+
+      const addVariant = add.variantName ? String(add.variantName).trim() : null;
+      const addTotal = addPrice * addQty;
+      newlyAddedSummary.push({
+        name: addName,
+        variantName: addVariant,
+        qty: addQty,
+        price: addPrice,
+        total: addTotal,
+      });
+
+      const matchIdx = mergedItems.findIndex(
+        (m) =>
+          String(m.name || "").toLowerCase() === addName.toLowerCase() &&
+          String(m.variantName || "").toLowerCase() === String(addVariant || "").toLowerCase()
+      );
+
+      if (matchIdx >= 0) {
+        const prev = mergedItems[matchIdx];
+        const nextQty = prev.quantity + addQty;
+        const nextTotal = nextQty * (prev.price || addPrice);
+        mergedItems[matchIdx] = {
+          ...prev,
+          quantity: nextQty,
+          qty: nextQty,
+          total: nextTotal,
+          lineTotal: nextTotal,
+          totalPaise: Math.round(nextTotal * 100),
+        };
+      } else {
+        mergedItems.push({
+          productId: add.productId || `prod_${Date.now()}`,
+          sku: add.sku || "",
+          name: addName,
+          productName: addName,
+          variantName: addVariant,
+          quantity: addQty,
+          qty: addQty,
+          price: addPrice,
+          unitPrice: addPrice,
+          unitPricePaise: Math.round(addPrice * 100),
+          total: addTotal,
+          lineTotal: addTotal,
+          totalPaise: Math.round(addTotal * 100),
+        });
+      }
+    }
+
+    // 3. Recalculate subtotal, shipping, discount, grand total, and item count
+    const subtotalInr = mergedItems.reduce((sum, it) => sum + Number(it.total || 0), 0);
+    const subtotalPaise = Math.round(subtotalInr * 100);
+    const discountPaise = Number(existingOrder.discountPaise ?? Math.round((existingOrder.discount || 0) * 100)) || 0;
+    const shippingPaise = Number(existingOrder.shippingPaise ?? Math.round((existingOrder.shipping || 0) * 100)) || 0;
+    const totalPaise = Math.max(0, subtotalPaise - discountPaise + shippingPaise);
+    const totalInr = Math.round(totalPaise / 100);
+    const totalQtyCount = mergedItems.reduce((sum, it) => sum + Number(it.quantity || 1), 0);
+
+    const updatedOrder = {
+      ...existingOrder,
+      id: existingOrder.id || cleanOrderId,
+      orderNumber: String(existingOrder.orderNumber || cleanOrderId).replace(/^#/, ""),
+      items: mergedItems,
+      itemsCount: totalQtyCount,
+      subtotalPaise,
+      discountPaise,
+      shippingPaise,
+      totalPaise,
+      amount: totalInr,
+      totalAmount: totalInr,
+      updatedAt: new Date().toISOString(),
+    };
+
+    // 4. Persist across Disk Store, PostgreSQL & MongoDB
+    saveStoredOrder(updatedOrder);
+
+    if (isPostgresAvailable()) {
+      try {
+        await pgDb
+          .update(crmOrders)
+          .set({
+            items: mergedItems,
+            subtotalPaise,
+            totalPaise,
+            updatedAt: new Date(),
+          })
+          .where(or(eq(crmOrders.orderNumber, updatedOrder.orderNumber), eq(crmOrders.id, updatedOrder.id)));
+        reportPostgresSuccess();
+      } catch (pgErr) {
+        reportPostgresFailure(pgErr);
+      }
+    }
+
+    if (mongoDb) {
+      try {
+        const { _id, ...fieldsToSet } = updatedOrder;
+        await mongoDb.collection("crm_orders").updateOne(
+          { $or: [{ orderNumber: updatedOrder.orderNumber }, { id: updatedOrder.id }] },
+          { $set: { ...fieldsToSet, updatedAt: new Date() } },
+          { upsert: true }
+        );
+      } catch (mongoErr) {
+        console.warn("[CRM Orders PATCH] MongoDB update warning:", mongoErr);
+      }
+    }
+
+    // 5. Optional WhatsApp Notification with updated bill
+    let whatsappResult: any = { sent: false, skipped: !sendWhatsAppNotification };
+    let messageRecord: any = null;
+    const rawPhone = String(updatedOrder.customerPhone || updatedOrder.whatsappNumber || "").trim();
+
+    if (sendWhatsAppNotification && rawPhone) {
+      const custName = updatedOrder.customerName || "Customer";
+      const addedLines = newlyAddedSummary
+        .map((it, idx) => `${idx + 1}. ${it.name}${it.variantName ? ` (${it.variantName})` : ""} × ${it.qty} = ₹${it.total.toLocaleString("en-IN")}`)
+        .join("\n");
+      const allLines = mergedItems
+        .map((it, idx) => `${idx + 1}. ${it.name}${it.variantName ? ` (${it.variantName})` : ""} × ${it.quantity} = ₹${Number(it.total).toLocaleString("en-IN")}`)
+        .join("\n");
+      const shippingInr = Math.round(shippingPaise / 100);
+      const deliveryLine = `₹${shippingInr.toLocaleString("en-IN")}`;
+
+      const defaultUpdateText =
+        `🌿 *ORDER UPDATED • PRAJNAA MARKET* 🌿\n\n` +
+        `Namaste ${custName} ji! 🙏\n` +
+        `Aapke order *#${updatedOrder.orderNumber}* mein naye products add kar diye gaye hain:\n\n` +
+        `➕ *Newly Added:*\n${addedLines}\n\n` +
+        `🛒 *Updated Order Items (${totalQtyCount} items):*\n${allLines}\n\n` +
+        `──────────────────────────────────────\n` +
+        `• Subtotal: ₹${subtotalInr.toLocaleString("en-IN")}\n` +
+        `• Delivery Charges: ${deliveryLine}\n` +
+        (discountPaise > 0 ? `• Discount: -₹${Math.round(discountPaise / 100).toLocaleString("en-IN")}\n` : "") +
+        `• *Updated Grand Total:* ₹${totalInr.toLocaleString("en-IN")}\n` +
+        `──────────────────────────────────────\n\n` +
+        `Dhanyavaad ji!\n*Team Prajnaa Market* 🌿`;
+
+      const updateText =
+        typeof body.customMessage === "string" && body.customMessage.trim()
+          ? body.customMessage.trim()
+          : defaultUpdateText;
+
+      const sendRes = await sendWhatsAppTextMessage({
+        to: rawPhone,
+        text: updateText,
+        orderContext: {
+          customerName: custName,
+          orderNumber: updatedOrder.orderNumber,
+          totalAmount: `₹${totalInr.toLocaleString("en-IN")}`,
+          paymentStatus: updatedOrder.paymentStatus || "Pending",
+        },
+      });
+
+      whatsappResult = {
+        sent: Boolean(sendRes.success),
+        messageId: sendRes.messageId || null,
+        error: sendRes.error || null,
+        invalidPhone: sendRes.invalidPhone || false,
+        templateFallback: sendRes.templateFallback || false,
+      };
+
+      messageRecord = {
+        id: sendRes.messageId || `msg_upd_${Date.now()}`,
+        direction: "outbound",
+        sender: "business",
+        from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
+        to: sendRes.recipientPhone || rawPhone.replace(/\D/g, ""),
+        customerName: custName,
+        text: updateText,
+        timestamp: new Date().toISOString(),
+        status: sendRes.success ? "sent" : "failed",
+        error: sendRes.error || undefined,
+        orderNumber: updatedOrder.orderNumber,
+        type: "order_updated",
+        mode: sendRes.mode || "cloud_api",
+        whatsappUrl: sendRes.whatsappUrl || null,
+        createdAt: new Date().toISOString(),
+      };
+
+      saveStoredMessage(messageRecord);
+      if (mongoDb) {
+        try {
+          await mongoDb.collection("crm_messages").updateOne(
+            { id: messageRecord.id },
+            { $setOnInsert: messageRecord },
+            { upsert: true }
+          );
+          const to10 = (messageRecord.to || "").replace(/\D/g, "").slice(-10);
+          if (to10) {
+            await mongoDb.collection("crm_conversations").updateOne(
+              { phone: to10 },
+              {
+                $set: {
+                  lastMessageText: updateText,
+                  lastMessageTime: messageRecord.timestamp,
+                  updatedAt: new Date(),
+                },
+              },
+              { upsert: true }
+            );
+          }
+        } catch {}
+      }
+    }
+
+    invalidateOrdersCache();
+
+    return Response.json(
+      {
+        success: true,
+        order: updatedOrder,
+        whatsapp: whatsappResult,
+        messageRecord,
+      },
+      { headers: CORS_HEADERS }
+    );
+  } catch (err: any) {
+    console.error("[CRM Orders PATCH Error]:", err);
+    return Response.json(
+      { success: false, error: err?.message || "Failed to update order" },
       { status: 500, headers: CORS_HEADERS }
     );
   }

@@ -41,7 +41,7 @@ export const FAQ_DATA: FAQItem[] = [
     category: "shipping",
     question: "Is cash on delivery (COD) available?",
     answer:
-      "COD is available on orders under ₹3,000 for serviceable pin codes. There is an additional handling fee of ₹40 for COD. Prepaid orders get free shipping for totals above ₹999.",
+      "COD is available on orders under ₹3,000 for serviceable pin codes. There is an additional handling fee of ₹40 for COD, in addition to India Post / Speed Post delivery charges.",
   },
   // Products & quality
   {
@@ -143,7 +143,7 @@ export const FARMER_ONBOARDING_STEPS = [
 
 export const POLICIES_DATA = {
   shipping:
-    "Free shipping is unlocked automatically on all prepaid orders of ₹999 and above. Orders below ₹999 carry a flat ₹49 delivery charge. A ₹40 fee applies to cash on delivery (COD) orders.",
+    "Delivery charges apply on all orders based on parcel weight and PIN code as per the India Post / Speed Post Contractual tariff. An additional ₹40 fee applies to Cash on Delivery (COD) orders.",
   returns:
     "A 100% refund or replacement is provided for damaged, stale, or tampered produce if reported to care@prajnaa.in with package photographs within 48 hours of delivery.",
   cancellations:
