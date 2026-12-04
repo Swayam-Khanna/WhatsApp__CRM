@@ -2306,7 +2306,11 @@ export default function PrajnaaMasterCrmApp() {
           if (!Array.isArray(json.messages) || json.messages.length === 0) return;
 
           const dbMsgs: any[] = json.messages;
-          const currentMessagesHash = `${dbMsgs.length}_${dbMsgs[0]?.id || ""}_${dbMsgs[0]?.timestamp || dbMsgs[0]?.createdAt || ""}`;
+          const statusSig = dbMsgs
+            .slice(0, 15)
+            .map((m: any) => `${m.id || ""}:${m.status || ""}`)
+            .join("|");
+          const currentMessagesHash = `${dbMsgs.length}_${dbMsgs[0]?.id || ""}_${dbMsgs[0]?.timestamp || dbMsgs[0]?.createdAt || ""}_${statusSig}`;
           if (currentMessagesHash === lastSyncedMessagesHashRef.current) {
             return;
           }
@@ -2544,7 +2548,7 @@ export default function PrajnaaMasterCrmApp() {
               );
               const targetId = matchingCust ? matchingCust.id : `cust_wa_${phoneKey}`;
 
-              const currentList = nextMap[targetId] || [];
+              const currentList = [...(nextMap[targetId] || [])];
               const toAdd: Message[] = [];
 
               msgs.sort(
@@ -2552,33 +2556,49 @@ export default function PrajnaaMasterCrmApp() {
               );
 
               msgs.forEach((dbM) => {
+                const msgTsMs = new Date(dbM.timestamp || dbM.createdAt || 0).getTime() || Date.now();
                 const timeStr = dbM.timestamp || dbM.createdAt
                   ? new Date(dbM.timestamp || dbM.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
                   : "Just now";
 
-                const existingIndex = currentList.findIndex(
-                  (ex) =>
-                    (ex.id && dbM.id && ex.id === dbM.id) ||
-                    (ex.text?.trim() === dbM.text?.trim() &&
-                      ((ex.sender === "business" && (dbM.sender === "business" || dbM.direction === "outbound")) ||
-                        (ex.sender === "customer" && (dbM.sender === "customer" || dbM.direction === "inbound"))))
-                );
+                const dbSender = (dbM.direction === "inbound" || dbM.sender === "customer") ? "customer" : "business";
+                const existingIndex = currentList.findIndex((ex: any) => {
+                  if (ex.id && dbM.id && ex.id === dbM.id) return true;
+                  const sameSender = ex.sender === dbSender;
+                  const sameText = (ex.text || "").trim() === (dbM.text || "").trim();
+                  if (!sameSender || !sameText) return false;
+                  const exTs = typeof ex.timestampMs === "number" ? ex.timestampMs : 0;
+                  // Match optimistic/local messages or near-simultaneous duplicates (within 30s),
+                  // without hiding legitimate repeated automated replies sent later.
+                  const isLocalTempId = typeof ex.id === "string" && /^(?:msg_local_|msg_disp_|bc_msg_|msg_auto_|msg_crm_)/.test(ex.id);
+                  if (exTs > 0 && Math.abs(exTs - msgTsMs) <= 30000) return true;
+                  if (exTs === 0 && isLocalTempId) return true;
+                  return false;
+                });
 
                 const normalizedStatus = dbM.status || "delivered";
 
                 if (existingIndex !== -1) {
-                  if (currentList[existingIndex].status !== normalizedStatus || currentList[existingIndex].error !== dbM.error) {
+                  const prevEx: any = currentList[existingIndex];
+                  if (
+                    prevEx.status !== normalizedStatus ||
+                    prevEx.error !== dbM.error ||
+                    prevEx.timestampMs !== msgTsMs ||
+                    (dbM.id && prevEx.id !== dbM.id)
+                  ) {
                     currentList[existingIndex] = {
-                      ...currentList[existingIndex],
+                      ...prevEx,
+                      id: dbM.id || prevEx.id,
                       status: normalizedStatus as any,
                       error: dbM.error,
+                      timestampMs: msgTsMs,
                     };
                     mapModified = true;
                   }
                 } else {
                   toAdd.push({
                     id: dbM.id || `msg_db_${Date.now()}_${Math.random()}`,
-                    sender: (dbM.direction === "inbound" || dbM.sender === "customer") ? "customer" : "business",
+                    sender: dbSender,
                     text: dbM.text,
                     time: timeStr,
                     status: normalizedStatus as any,
@@ -2591,13 +2611,21 @@ export default function PrajnaaMasterCrmApp() {
                     filename: dbM.filename,
                     location: dbM.location,
                     contacts: dbM.contacts,
-                  });
+                    timestampMs: msgTsMs,
+                  } as any);
                 }
               });
 
-              if (toAdd.length > 0) {
+              if (toAdd.length > 0 || mapModified) {
                 mapModified = true;
-                nextMap[targetId] = [...currentList, ...toAdd];
+                const merged = [...currentList, ...toAdd];
+                merged.sort((a: any, b: any) => {
+                  const ta = typeof a.timestampMs === "number" ? a.timestampMs : 0;
+                  const tb = typeof b.timestampMs === "number" ? b.timestampMs : 0;
+                  if (ta !== tb) return ta - tb;
+                  return String(a.id || "").localeCompare(String(b.id || ""));
+                });
+                nextMap[targetId] = merged;
               }
             });
 
@@ -6540,8 +6568,8 @@ export default function PrajnaaMasterCrmApp() {
       {/* ========================================================= */}
       <main className="flex-1 min-w-0 w-full flex flex-col h-screen overflow-hidden pb-14 md:pb-0 relative print:hidden">
         {/* TOP HEADER BAR (With Theme Switcher & Role Badge) */}
-        <header className={`h-[56px] md:h-[62px] px-3 md:px-6 ${themeStyles.headerBg} border-b flex items-center justify-between shrink-0 z-30 shadow-2xs`}>
-          <div className="flex items-center gap-2">
+        <header className={`h-[56px] md:h-[62px] px-3 md:px-6 ${themeStyles.headerBg} border-b flex items-center justify-between gap-2 md:gap-4 shrink-0 z-30 shadow-2xs`}>
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
               onClick={() => setMobileMenuOpen(true)}
               className="md:hidden p-2 rounded-xl text-neutral-600 hover:bg-neutral-100 transition cursor-pointer"
@@ -6572,7 +6600,7 @@ export default function PrajnaaMasterCrmApp() {
             >
               <Search className="h-4 w-4" />
             </button>
-            <div ref={globalSearchRef} className="relative hidden sm:block w-[240px] md:w-[340px] lg:w-[400px]">
+            <div ref={globalSearchRef} className="relative hidden sm:block w-full max-w-[200px] lg:max-w-[250px] xl:max-w-[360px] min-w-0">
               <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400 pointer-events-none" />
               <input
                 ref={globalSearchInputRef}
@@ -6869,23 +6897,24 @@ export default function PrajnaaMasterCrmApp() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 md:gap-3.5">
+          <div className="flex items-center gap-1.5 lg:gap-2.5 shrink-0">
             {/* Role / Work Area Indicator Pill */}
-            <div className={`hidden sm:flex px-2.5 py-1 rounded-full border text-xs font-semibold items-center gap-1.5 shadow-2xs ${userPermissions.badgeColor}`}>
-              <ShieldCheck className="h-3.5 w-3.5" />
+            <div className={`hidden lg:flex px-2.5 py-1 rounded-full border text-xs font-semibold items-center gap-1.5 shadow-2xs whitespace-nowrap shrink-0 ${userPermissions.badgeColor}`}>
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
               <span>{currentUser.role}</span>
             </div>
 
             {/* THEME SWITCHER DROPDOWN BUTTON */}
-            <div className="relative">
+            <div className="relative shrink-0">
               <button
                 onClick={() => setShowThemeMenu(!showThemeMenu)}
-                className="px-2.5 py-1.5 rounded-xl border border-neutral-200/80 bg-white/80 hover:bg-neutral-100 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                className="px-2.5 py-1.5 rounded-xl border border-neutral-200/80 bg-white/80 hover:bg-neutral-100 text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shadow-2xs whitespace-nowrap"
                 title="Change Theme"
               >
-                <Palette className="h-4 w-4 text-emerald-600" />
-                <span className="hidden sm:inline capitalize">{currentTheme} Theme</span>
-                <ChevronDown className="h-3.5 w-3.5 text-neutral-400" />
+                <Palette className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span className="hidden xl:inline capitalize">{currentTheme} Theme</span>
+                <span className="hidden sm:inline xl:hidden capitalize">{currentTheme}</span>
+                <ChevronDown className="h-3.5 w-3.5 text-neutral-400 shrink-0" />
               </button>
 
               {/* Theme Menu Dropdown */}
@@ -6935,25 +6964,25 @@ export default function PrajnaaMasterCrmApp() {
             </div>
 
             {/* Official WhatsApp Business Badge */}
-            <div className="flex items-center gap-3 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200/80 shadow-2xs">
+            <div className="flex items-center gap-2 lg:gap-2.5 px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-200/80 shadow-2xs shrink-0 whitespace-nowrap">
               <div className="h-7 w-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-xs">
                 <MessageSquare className="h-3.5 w-3.5" />
               </div>
-              <div className="text-left hidden sm:block">
-                <span className="text-[9px] font-medium text-neutral-500 block leading-none">
+              <div className="text-left hidden md:block leading-tight">
+                <span className="text-[9px] font-medium text-neutral-500 block leading-tight whitespace-nowrap">
                   Official WhatsApp Number
                 </span>
-                <span className="text-xs font-bold text-neutral-900 font-mono tracking-tight">
+                <span className="text-xs font-bold text-neutral-900 font-mono tracking-tight block leading-tight whitespace-nowrap">
                   +91 80912 65690
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 pl-1">
-                <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300 flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+              <div className="flex items-center gap-1.5 pl-0.5 shrink-0">
+                <span className="hidden xl:flex px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300 items-center gap-1 whitespace-nowrap">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" />
                   Meta: Pending
                 </span>
-                <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1 whitespace-nowrap">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
                   CRM: Connected
                 </span>
               </div>

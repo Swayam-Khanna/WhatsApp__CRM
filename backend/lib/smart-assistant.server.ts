@@ -1040,9 +1040,9 @@ export const TEMPLATES = {
     hi: "ज़रूरी अपडेट: आपका ऑर्डर #{orderNumber} कल डिलीवर हो जाएगा जी! कृपया पार्सल प्राप्त करने के लिए फोन उपलब्ध रखें।",
   },
   delivery_timeline: {
-    en: "Artisan packing takes 2–3 days, and delivery takes 3–5 working days. We send live updates when your order is shipped, at each location, and one day before delivery.",
-    hinglish: "Packing mein 2–3 din lagte hain aur delivery mein 3–5 working days lagte hain ji. Parcel ship hone par, har transit location par aur delivery se ek din pehle hum aapko live WhatsApp update bhejte hain.",
-    hi: "पैकिंग में 2–3 दिन और डिलीवरी में 3–5 कार्यदिवस लगते हैं। ऑर्डर शिप होने पर, हर लोकेशन पर और डिलीवरी से एक दिन पहले हम आपको ऑटोमेटेड अपडेट भेजते हैं।",
+    en: "Artisan packing takes 2–3 days, and delivery takes 5–8 days after packaging and shipping. We send live updates when your order is shipped, at each location, and one day before delivery.",
+    hinglish: "Packing mein 2–3 din lagte hain aur packaging aur shipping ke baad delivery mein 5–8 din lagte hain ji. Parcel ship hone par, har transit location par aur delivery se ek din pehle hum aapko live WhatsApp update bhejte hain.",
+    hi: "पैकिंग में 2–3 दिन और पैकेजिंग व शिपिंग के बाद डिलीवरी में 5–8 दिन लगते हैं। ऑर्डर शिप होने पर, हर लोकेशन पर और डिलीवरी से एक दिन पहले हम आपको ऑटोमेटेड अपडेट भेजते हैं।",
   },
   dispatch_enquiry: {
     en: "Namaste! Your order #{orderNumber} is undergoing fresh artisan packaging at our mountain hub. Orders are typically dispatched within 2–3 days. You will receive an automated WhatsApp update as soon as your parcel ships! 🌿",

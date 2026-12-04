@@ -1127,9 +1127,9 @@ const BASE_AUTOMATED_TEMPLATES: AutomatedTemplate[] = [
     name: "Standard Delivery Timeline",
     intent: "shipping_delivery",
     subIntent: "delivery_timeline",
-    en: "Delivery across India takes 3–5 working days via Shipping. Packaging takes 2–3 days for artisan harvest inspection.",
-    hinglish: "Delivery mein lagbhag 3–5 working days lagte hain ji. Solan hub par artisan packing mein 2–3 din lagte hain.",
-    hi: "डिलीवरी में लगभग 3-5 कार्य दिवस लगते हैं जी। सोलन हब से सुरक्षित पैकिंग में 2-3 दिन लगते हैं।",
+    en: "Prajnaa takes 5–8 days to deliver after packaging and shipping. Packaging takes 2–3 days for artisan harvest inspection.",
+    hinglish: "Packaging aur shipping ke baad Prajnaa ko delivery karne mein 5–8 din lagte hain ji. Solan hub par artisan packing mein 2–3 din lagte hain.",
+    hi: "पैकेजिंग और शिपिंग के बाद प्रज्ञा को डिलीवरी करने में 5-8 दिन लगते हैं जी। सोलन हब पर पैकिंग में 2-3 दिन लगते हैं।",
     variables: [],
   },
   {

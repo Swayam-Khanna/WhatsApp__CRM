@@ -1580,7 +1580,7 @@ export function processConversationalBotReply(params: {
   ) {
     return {
       updatedCustomerName: currentName,
-      replyText: `Namaste ${nameLabel}! 🙏 Prajnaa organic products ki fresh artisan packing me 2–3 din lagte hain, aur dispatch hone ke baad 3–5 working days me Shipping se parcel aapke address par deliver ho jata hai.`,
+      replyText: `Namaste ${nameLabel}! 🙏 Prajnaa organic products ki fresh artisan packing me 2–3 din lagte hain, aur packaging aur shipping ke baad delivery me 5–8 din lagte hain.`,
     };
   }
 

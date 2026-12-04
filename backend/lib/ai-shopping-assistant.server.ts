@@ -349,8 +349,8 @@ export const PRAJNAA_STORE_FACTS = {
   shipping: {
     standardRate: 50,
     freeShippingThreshold: 0,
-    timelineNorthCentral: "3-5 business days",
-    timelineSouthNE: "4-6 business days",
+    timelineNorthCentral: "5-8 days after packaging and shipping",
+    timelineSouthNE: "5-8 days after packaging and shipping",
     sameDayCities: ["Solan", "Shimla"],
     doorstepCoverage: "19,000+ PIN codes across all Indian states",
     courierPartners: ["India Post Parcel Contractual", "Speed Post Parcel Contractual"],

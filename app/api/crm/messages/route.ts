@@ -88,13 +88,13 @@ export async function GET(req: NextRequest) {
             .from(crmMessages)
             .where(or(ilike(crmMessages.from, `%${cleanPhone}%`), ilike(crmMessages.to, `%${cleanPhone}%`)))
             .orderBy(desc(crmMessages.createdAt))
-            .limit(100);
+            .limit(400);
         } else {
           pgMessages = await pgDb
             .select()
             .from(crmMessages)
             .orderBy(desc(crmMessages.createdAt))
-            .limit(100);
+            .limit(400);
         }
         reportPostgresSuccess();
       } catch (pgErr: any) {
@@ -121,7 +121,7 @@ export async function GET(req: NextRequest) {
           .collection("crm_messages")
           .find(query)
           .sort({ createdAt: -1, timestamp: -1 })
-          .limit(100)
+          .limit(400)
           .toArray();
 
         // Self-healing: Ensure sent order confirmations from crm_orders (e.g. WhatsApp Order)
@@ -222,7 +222,11 @@ export async function GET(req: NextRequest) {
     const seenSignatures = new Set<string>();
     const uniqueMsgs: any[] = [];
 
-    const allMsgs = [...storedBase, ...(prodMessages || []), ...(pgMessages || []), ...(dbMessages || [])];
+    const allMsgs = [...storedBase, ...(prodMessages || []), ...(pgMessages || []), ...(dbMessages || [])].sort(
+      (a: any, b: any) =>
+        new Date(b?.timestamp || b?.createdAt || 0).getTime() -
+        new Date(a?.timestamp || a?.createdAt || 0).getTime()
+    );
 
     for (const m of allMsgs) {
       if (!m) continue;
@@ -248,7 +252,7 @@ export async function GET(req: NextRequest) {
       if (m.id) seenIds.add(m.id);
       seenSignatures.add(sig);
       uniqueMsgs.push(m);
-      if (uniqueMsgs.length >= 200) break;
+      if (uniqueMsgs.length >= 500) break;
     }
 
     // Sanitize any malformed duplicate origin URLs

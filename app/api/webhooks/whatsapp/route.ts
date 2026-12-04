@@ -474,6 +474,9 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
       // 2. Mark reply as QUEUED before initiating outbound network call
       await markMessageReplyQueued(msg.id, autoReplyText);
 
+      const inboundMs = new Date(inboundRecord.timestamp).getTime() || Date.now();
+      const replyDate = new Date(Math.max(Date.now(), inboundMs + 1));
+
       const autoReplyRecord = {
         id: `msg_auto_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         direction: "outbound",
@@ -482,11 +485,11 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
         to: msg.fromPhone,
         customerName: resolvedCustomerName,
         text: autoReplyText,
-        timestamp: new Date().toISOString(),
+        timestamp: replyDate.toISOString(),
         status: "sent",
         isAutomated: true,
         mode: "live",
-        createdAt: new Date(),
+        createdAt: replyDate,
       };
 
       let sendResult: any = null;
