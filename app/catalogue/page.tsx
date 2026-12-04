@@ -178,6 +178,15 @@ export default function PremiumCataloguePage() {
     }
     return "";
   });
+  const [customerEmail, setCustomerEmail] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        return localStorage.getItem("prajnaa_cust_email") || "";
+      } catch {}
+    }
+    return "";
+  });
+  const [checkoutError, setCheckoutError] = useState<string>("");
   const [customerAddress, setCustomerAddress] = useState<string>(() => {
     if (typeof window !== "undefined") {
       try {
@@ -567,10 +576,18 @@ export default function PremiumCataloguePage() {
   const handleWhatsAppCheckout = () => {
     if (cart.length === 0) return;
 
+    const cleanEmail = customerEmail.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setCheckoutError("Please enter a valid Gmail / email address to place your order.");
+      return;
+    }
+    setCheckoutError("");
+
     if (typeof window !== "undefined") {
       try {
         if (customerName) localStorage.setItem("prajnaa_cust_name", customerName);
         if (customerPhone) localStorage.setItem("prajnaa_cust_phone", customerPhone);
+        localStorage.setItem("prajnaa_cust_email", cleanEmail);
         if (customerAddress) localStorage.setItem("prajnaa_cust_address", customerAddress);
       } catch {}
     }
@@ -590,6 +607,7 @@ export default function PremiumCataloguePage() {
       `--------------------------------------`,
       customerName ? `👤 *Customer:* ${customerName}` : null,
       customerPhone ? `📞 *Phone:* ${customerPhone}` : null,
+      `📧 *Email:* ${cleanEmail}`,
       customerAddress ? `📍 *Delivery Address:*\n${customerAddress}` : null,
       orderNotes ? `📝 *Notes:* ${orderNotes}` : null,
       `--------------------------------------`,
@@ -1225,6 +1243,20 @@ export default function PremiumCataloguePage() {
                       placeholder="WhatsApp Phone Number (e.g. 9876543210)"
                       className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-300 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
                     />
+                    <input
+                      type="email"
+                      required
+                      value={customerEmail}
+                      onChange={(e) => {
+                        setCustomerEmail(e.target.value);
+                        if (checkoutError) setCheckoutError("");
+                      }}
+                      placeholder="Gmail / Email Address * (e.g. name@gmail.com)"
+                      className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-300 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                    />
+                    {checkoutError && (
+                      <p className="text-[11px] font-medium text-rose-600">{checkoutError}</p>
+                    )}
                     <textarea
                       rows={2}
                       value={customerAddress}

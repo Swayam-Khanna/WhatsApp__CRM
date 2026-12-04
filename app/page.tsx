@@ -4347,6 +4347,11 @@ export default function PrajnaaMasterCrmApp() {
       toast.error("Please enter a valid 10-digit mobile number");
       return;
     }
+    const cleanEmail = newOrderCustomerEmail.trim();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      toast.error("Please enter a valid Gmail / email address");
+      return;
+    }
 
     // Multi-Product Line Items Mapping with product-level discounts
     const lineItems: OrderItem[] = newOrderItemsList.map((item: any) => {
@@ -12631,10 +12636,11 @@ export default function PrajnaaMasterCrmApp() {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="font-semibold text-neutral-700 dark:text-slate-300">Email Address (Optional)</label>
+                    <label className="font-semibold text-neutral-700 dark:text-slate-300">Gmail / Email Address *</label>
                     <input
                       type="email"
-                      placeholder="customer@example.com"
+                      required
+                      placeholder="e.g. customer@gmail.com"
                       value={newOrderCustomerEmail}
                       onChange={(e) => setNewOrderCustomerEmail(e.target.value)}
                       className="w-full p-2.5 rounded-xl border border-neutral-200 dark:border-slate-700 text-xs bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
