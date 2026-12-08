@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { uploadWhatsAppMedia, sendWhatsAppMediaMessage, validateWhatsAppPhoneNumber } from "../../../../../backend/lib/whatsapp.server.ts";
+import { uploadWhatsAppMedia, sendWhatsAppMediaMessage, validateWhatsAppPhoneNumber, validateWhatsAppMediaFile } from "../../../../../backend/lib/whatsapp.server.ts";
 import { saveStoredMessage } from "../../../../../backend/lib/crm-store.server.ts";
 import { getDatabase } from "../../../../../lib/mongodb.ts";
 
@@ -33,19 +33,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "File attachment is required" }, { status: 400 });
     }
 
-    // Determine WhatsApp media type
+    // Determine & validate WhatsApp media type and size against Meta Cloud API limits
     const mimeType = file.type || "application/octet-stream";
-    let mediaType: "image" | "video" | "document" | "audio" = "document";
-    if (mimeType.startsWith("image/")) {
-      mediaType = "image";
-    } else if (mimeType.startsWith("video/")) {
-      mediaType = "video";
-    } else if (mimeType.startsWith("audio/")) {
-      mediaType = "audio";
-    }
-
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
+    const mediaValidation = validateWhatsAppMediaFile({
+      mimeType,
+      sizeBytes: buffer.byteLength,
+      filename: file.name,
+    });
+    if (!mediaValidation.valid || !mediaValidation.mediaType) {
+      return NextResponse.json(
+        { success: false, error: mediaValidation.error || "Unsupported file type or size for WhatsApp." },
+        { status: 400 }
+      );
+    }
+    const mediaType = mediaValidation.mediaType;
 
     // 1. Upload to Meta Cloud API media storage
     const uploadRes = await uploadWhatsAppMedia({
@@ -86,8 +89,10 @@ export async function POST(req: NextRequest) {
       mediaId: uploadRes.mediaId,
       mimeType,
       filename: file.name,
+      fileSize: buffer.byteLength,
       timestamp: new Date().toISOString(),
-      status: "sent",
+      status: sendRes.success ? "sent" : "failed",
+      error: sendRes.success ? undefined : sendRes.error || "WhatsApp media delivery failed",
       customerId,
       orderNumber,
       mode: sendRes.mode,
@@ -156,6 +161,17 @@ export async function POST(req: NextRequest) {
       }
     } catch (dbErr) {
       console.warn("[CRM Media Upload] MongoDB write warning:", dbErr);
+    }
+
+    if (!sendRes.success) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: sendRes.error || "WhatsApp Cloud API failed to send the attachment.",
+          messageRecord,
+        },
+        { status: 502 }
+      );
     }
 
     return NextResponse.json({

@@ -238,7 +238,7 @@ export function getAppBaseUrl(reqHost?: string): string {
     if (isLocal && process.env.NODE_ENV !== "production") {
       return `http://${cleanHost}`;
     }
-    if (cleanHost === "crm.prajnaa.in" || cleanHost === "market.prajnaa.in") {
+    if (cleanHost === "crm.prajnaa.in") {
       return `https://${cleanHost}`;
     }
   }

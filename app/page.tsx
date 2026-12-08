@@ -114,6 +114,7 @@ interface Message {
   mediaUrl?: string;
   mimeType?: string;
   filename?: string;
+  fileSize?: number;
   location?: {
     latitude?: number;
     longitude?: number;
@@ -8388,7 +8389,8 @@ export default function PrajnaaMasterCrmApp() {
                                       {docFileName}
                                     </p>
                                     <span className="text-[10px] uppercase font-bold tracking-wider text-neutral-500">
-                                      {docExt ? `${docExt.toUpperCase()} Document` : "Document"}
+                                      {docExt ? `${docExt.toUpperCase()} ${isArchive ? "Archive" : "Document"}` : "Document"}
+                                      {msg.fileSize ? ` • ${msg.fileSize >= 1048576 ? `${(msg.fileSize / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(msg.fileSize / 1024))} KB`}` : ""}
                                     </span>
                                   </div>
                                 </div>
@@ -8405,8 +8407,8 @@ export default function PrajnaaMasterCrmApp() {
                                     </button>
                                   ) : (
                                     <a
-                                      href={mediaSrc}
-                                      download
+                                      href={`${mediaSrc}${mediaSrc.includes("?") ? "&" : "?"}download=1&filename=${encodeURIComponent(docFileName)}`}
+                                      download={docFileName}
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="flex-1 py-1 px-2 rounded-lg bg-white hover:bg-neutral-100 text-neutral-800 text-[11px] font-semibold border border-neutral-200 flex items-center justify-center gap-1 transition shadow-2xs"
@@ -8416,16 +8418,29 @@ export default function PrajnaaMasterCrmApp() {
                                     </a>
                                   )}
                                   <a
-                                    href={mediaSrc}
+                                    href={`${mediaSrc}${mediaSrc.includes("?") ? "&" : "?"}download=1&filename=${encodeURIComponent(docFileName)}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    download={!isPdf}
+                                    download={docFileName}
                                     className="p-1.5 rounded-lg hover:bg-black/10 text-neutral-600 transition cursor-pointer"
-                                    title="Open in new window"
+                                    title="Download file"
                                   >
                                     <ExternalLink className="h-3.5 w-3.5" />
                                   </a>
                                 </div>
+                              </div>
+                            )}
+
+                            {/* 5b. Unsupported / Unavailable Attachment Notice */}
+                            {(isImage || isVideo || isAudio || isDoc || msg.type === "unsupported") && !mediaSrc && (
+                              <div className="p-2.5 bg-amber-50/90 rounded-xl border border-amber-200/80 mb-1.5 max-w-[300px] text-[11px] text-amber-950">
+                                <p className="font-bold flex items-center gap-1.5">
+                                  <FileText className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                                  <span className="truncate">{docFileName || "Attachment"}</span>
+                                </p>
+                                <p className="text-[10px] text-amber-800 mt-0.5">
+                                  This attachment type cannot be previewed or its media ID is unavailable.
+                                </p>
                               </div>
                             )}
 

@@ -556,8 +556,8 @@ export default function WhatsAppCrmInboxPage() {
 
               const isImage = msg.mediaType === "image" || (msg.mimeType && msg.mimeType.startsWith("image/"));
               const isVideo = msg.mediaType === "video" || (msg.mimeType && msg.mimeType.startsWith("video/"));
-              const isAudio = msg.mediaType === "audio" || (msg.mimeType && msg.mimeType.startsWith("audio/"));
-              const isDoc = msg.mediaType === "document" || (msg.mimeType && (msg.mimeType.includes("pdf") || msg.mimeType.includes("document") || msg.mimeType.includes("sheet") || msg.mimeType.includes("text")));
+              const isAudio = msg.mediaType === "audio" || (msg.mimeType && (msg.mimeType.startsWith("audio/") || msg.mimeType.includes("ogg") || msg.mimeType.includes("opus")));
+              const isDoc = msg.mediaType === "document" || (msg.mimeType && (msg.mimeType.includes("pdf") || msg.mimeType.includes("document") || msg.mimeType.includes("sheet") || msg.mimeType.includes("text") || msg.mimeType.includes("msword") || msg.mimeType.includes("presentation") || msg.mimeType.includes("zip") || msg.mimeType.includes("csv")));
               const mediaSrc = msg.mediaUrl || (msg.mediaId ? `/api/whatsapp/media/${msg.mediaId}` : "");
 
               return (
@@ -605,10 +605,10 @@ export default function WhatsAppCrmInboxPage() {
                     {/* Document Preview */}
                     {isDoc && mediaSrc && (
                       <a
-                        href={mediaSrc}
+                        href={`${mediaSrc}${mediaSrc.includes("?") ? "&" : "?"}download=1&filename=${encodeURIComponent(msg.filename || "document")}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        download
+                        download={msg.filename || true}
                         className={`flex items-center gap-2.5 p-2 rounded-xl transition mb-1 text-xs ${
                           isAgent ? "bg-white/10 hover:bg-white/15 text-white" : "bg-secondary hover:bg-secondary/80 text-foreground"
                         }`}
@@ -616,10 +616,19 @@ export default function WhatsAppCrmInboxPage() {
                         <FileText className="h-5 w-5 text-emerald-500 shrink-0" />
                         <div className="min-w-0 flex-1">
                           <p className="font-semibold truncate">{msg.filename || msg.text || "Document Attachment"}</p>
-                          <span className="text-[10px] opacity-70">Click to view / download</span>
+                          <span className="text-[10px] opacity-70">
+                            {msg.mimeType || "Document"} • Click to download
+                          </span>
                         </div>
                         <Download className="h-4 w-4 opacity-70 shrink-0" />
                       </a>
+                    )}
+
+                    {(isImage || isVideo || isAudio || isDoc) && !mediaSrc && (
+                      <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] mb-1">
+                        <p className="font-semibold truncate">{msg.filename || "Attachment"}</p>
+                        <span className="text-[10px] opacity-80">Preview unavailable for this attachment type.</span>
+                      </div>
                     )}
 
                     {(!isImage && !isVideo && !isDoc) || (msg.text && !msg.text.startsWith("[Image Attachment]") && !msg.text.startsWith("[Video Attachment]")) ? (

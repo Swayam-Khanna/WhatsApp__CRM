@@ -496,6 +496,79 @@ export async function sendWhatsAppTextMessage(params: {
   };
 }
 
+const DANGEROUS_EXTENSIONS = new Set([
+  "exe", "bat", "cmd", "sh", "msi", "ps1", "vbs", "js", "mjs", "cjs", "html", "htm", "svg", "php", "py", "dll", "scr",
+]);
+
+export const WHATSAPP_SUPPORTED_MEDIA_MIMES: Record<
+  "image" | "video" | "audio" | "document",
+  { mimes: Set<string>; maxBytes: number; label: string }
+> = {
+  image: {
+    mimes: new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]),
+    maxBytes: 5 * 1024 * 1024,
+    label: "Images (JPEG, PNG, WEBP up to 5 MB)",
+  },
+  video: {
+    mimes: new Set(["video/mp4", "video/3gpp"]),
+    maxBytes: 16 * 1024 * 1024,
+    label: "Videos (MP4, 3GPP up to 16 MB)",
+  },
+  audio: {
+    mimes: new Set(["audio/aac", "audio/mp4", "audio/mpeg", "audio/mp3", "audio/amr", "audio/ogg", "audio/opus"]),
+    maxBytes: 16 * 1024 * 1024,
+    label: "Audio (AAC, MP4, MP3, AMR, OGG/OPUS up to 16 MB)",
+  },
+  document: {
+    mimes: new Set([
+      "application/pdf",
+      "application/msword",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/vnd.ms-excel",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.ms-powerpoint",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "text/plain",
+      "text/csv",
+      "application/zip",
+      "application/x-zip-compressed",
+    ]),
+    maxBytes: 100 * 1024 * 1024,
+    label: "Documents (PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, TXT, CSV, ZIP up to 100 MB)",
+  },
+};
+
+export function validateWhatsAppMediaFile(params: {
+  mimeType: string;
+  sizeBytes: number;
+  filename?: string;
+}): { valid: boolean; mediaType?: "image" | "video" | "audio" | "document"; error?: string } {
+  const cleanMime = String(params.mimeType || "").split(";")[0].trim().toLowerCase();
+  const ext = String(params.filename || "").split(".").pop()?.toLowerCase() || "";
+  if (ext && DANGEROUS_EXTENSIONS.has(ext)) {
+    return { valid: false, error: `File extension .${ext} is blocked for security reasons.` };
+  }
+
+  for (const [kind, spec] of Object.entries(WHATSAPP_SUPPORTED_MEDIA_MIMES) as Array<
+    ["image" | "video" | "audio" | "document", { mimes: Set<string>; maxBytes: number; label: string }]
+  >) {
+    if (spec.mimes.has(cleanMime)) {
+      if (params.sizeBytes > spec.maxBytes) {
+        const maxMb = Math.round(spec.maxBytes / (1024 * 1024));
+        return { valid: false, error: `File exceeds WhatsApp limit of ${maxMb} MB for ${kind}.` };
+      }
+      return { valid: true, mediaType: kind };
+    }
+  }
+
+  return {
+    valid: false,
+    error: `Unsupported file type (${cleanMime || ext || "unknown"}). Supported: ${Object.values(WHATSAPP_SUPPORTED_MEDIA_MIMES)
+      .map((s) => s.label)
+      .join("; ")}`,
+  };
+}
+
 /**
  * Uploads media buffer to Meta Cloud API and returns media ID.
  */
