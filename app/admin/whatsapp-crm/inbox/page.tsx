@@ -362,9 +362,9 @@ export default function WhatsAppCrmInboxPage() {
   };
 
   return (
-    <div className="flex h-[calc(100vh-4rem)] flex-col bg-background">
+    <div className="flex min-h-[calc(100dvh-4rem)] md:h-[calc(100dvh-4rem)] flex-col bg-background">
       {/* Top Banner Notice */}
-      <div className="flex flex-wrap items-center justify-between border-b border-border bg-emerald-950/10 px-6 py-2.5 text-xs text-foreground gap-2">
+      <div className="flex flex-wrap items-center justify-between border-b border-border bg-emerald-950/10 px-3 sm:px-6 py-2.5 text-xs text-foreground gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
           <span className="font-semibold text-emerald-900 dark:text-emerald-300">
@@ -386,7 +386,7 @@ export default function WhatsAppCrmInboxPage() {
       </div>
 
       {/* 3-Column WhatsApp CRM Layout */}
-      <div className="grid flex-1 grid-cols-1 md:grid-cols-12 overflow-hidden">
+      <div className="grid flex-1 grid-cols-1 md:grid-cols-12 overflow-y-auto md:overflow-hidden">
         {/* Left Column: Conversation Directory (3 cols) */}
         <div className="border-r border-border md:col-span-4 lg:col-span-3 flex flex-col bg-card/60">
           {/* Search & Tabs */}

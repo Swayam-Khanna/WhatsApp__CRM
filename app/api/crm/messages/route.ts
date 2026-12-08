@@ -465,6 +465,7 @@ export async function POST(req: NextRequest) {
           await markMessageReplyFailed(msgId, replyResult.error || "Failed to dispatch auto reply");
         }
 
+        const replyDate = new Date(Math.max(Date.now(), new Date(customerMsgRecord.timestamp).getTime() + 1));
         autoReplyRecord = {
           id: replyResult.messageId || `msg_auto_${Date.now()}`,
           direction: "outbound",
@@ -473,8 +474,9 @@ export async function POST(req: NextRequest) {
           to: customerPhoneTarget,
           customerName: resolvedName,
           text: autoReplyText,
-          timestamp: new Date().toISOString(),
-          status: "sent",
+          timestamp: replyDate.toISOString(),
+          status: replyResult.success ? "sent" : "failed",
+          error: replyResult.error || undefined,
           isAutomated: true,
           customerId,
           orderNumber,
@@ -578,12 +580,15 @@ export async function POST(req: NextRequest) {
     }
 
     const storedMsgs = getStoredMessages();
+    const clientMsgId = typeof body.clientMessageId === "string" && body.clientMessageId.trim() ? body.clientMessageId.trim() : undefined;
     const recentDuplicate = storedMsgs.find(
       (m: any) =>
         m.direction === "outbound" &&
-        (m.to || "").replace(/\D/g, "") === cleanTo &&
-        (m.text || "").trim() === text.trim() &&
-        Date.now() - new Date(m.createdAt || m.timestamp || 0).getTime() < 5000
+        ((clientMsgId && m.clientMessageId === clientMsgId && m.status !== "failed") ||
+          ((m.to || "").replace(/\D/g, "") === cleanTo &&
+            (m.text || "").trim() === text.trim() &&
+            m.status !== "failed" &&
+            Date.now() - new Date(m.createdAt || m.timestamp || 0).getTime() < 5000))
     );
     if (recentDuplicate) {
       return NextResponse.json({
@@ -633,16 +638,33 @@ export async function POST(req: NextRequest) {
       recordOutboundDispatch(cleanTo, text || (template ? template.name : ""), result.messageId);
     }
 
+    if (type === "payment_qr" && result.success && orderNumber) {
+      try {
+        const { recordPaymentEvent } = await import("../../../../backend/lib/payment-verification.server.ts");
+        await recordPaymentEvent({
+          orderNumber,
+          customerPhone: cleanTo,
+          provider: "upi_qr",
+          expectedAmountInr: Number(body.amountInr || 0) || undefined,
+          state: "PAYMENT_QR_SENT",
+          note: "Payment QR sent manually from CRM",
+        });
+      } catch {}
+    }
+
     const messageRecord = {
       id: result.messageId || `msg_${Date.now()}`,
+      clientMessageId: clientMsgId,
       direction: "outbound",
       sender: "business",
       from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
       to: result.recipientPhone || cleanTo,
       customerName: customerName || null,
-      text: text || (template ? `[Template: ${template.name}]` : ""),
-      type: type || (template ? "template" : "text"),
-      mediaId: mediaId || null,
+      text: text || result.caption || (template ? `[Template: ${template.name}]` : ""),
+      type: type === "payment_qr" ? (result.mediaId ? "image" : "payment_qr") : (type || (template ? "template" : "text")),
+      isQr: type === "payment_qr" ? true : undefined,
+      qrAmount: type === "payment_qr" ? (Number(body.amountInr || 0) || 0) : undefined,
+      mediaId: result.mediaId || mediaId || null,
       mediaUrl: mediaUrl || null,
       mimeType: mimeType || null,
       filename: filename || null,

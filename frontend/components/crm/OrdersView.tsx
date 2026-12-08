@@ -96,22 +96,22 @@ export default function OrdersView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
           <button
             type="button"
             onClick={handleExportOrdersCsv}
-            className="px-3.5 sm:px-4 py-2 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-neutral-50 dark:hover:bg-slate-700 text-neutral-700 dark:text-slate-200 text-xs font-bold transition shadow-2xs flex items-center gap-1.5 cursor-pointer"
+            className="px-3.5 sm:px-4 py-2 rounded-xl border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-neutral-50 dark:hover:bg-slate-700 text-neutral-700 dark:text-slate-200 text-xs font-bold transition shadow-2xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             title="Export Orders to CSV / Excel spreadsheet"
           >
-            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
             <span>Export CSV</span>
           </button>
 
           <button
             onClick={() => setShowAddOrderModal(true)}
-            className="px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer"
+            className="px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Plus className="h-4 w-4" /> Create Order
+            <Plus className="h-4 w-4 shrink-0" /> Create Order
           </button>
         </div>
       </div>
@@ -190,8 +190,131 @@ export default function OrdersView({
         </div>
       </div>
 
-      {/* Orders Table */}
-      <div className="bg-white rounded-2xl border border-neutral-200/80 shadow-2xs overflow-hidden">
+      {/* Mobile Card List (< 768px) */}
+      <div className="md:hidden space-y-3">
+        {filteredUnifiedOrders.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-neutral-200/80 p-8 text-center flex flex-col items-center space-y-2 text-neutral-400">
+            <ShoppingBag className="h-8 w-8 stroke-1 text-neutral-300" />
+            <p className="text-sm font-semibold text-neutral-700">No orders found</p>
+            <p className="text-xs text-neutral-500">
+              {ordersFilter !== "all"
+                ? `No orders marked as "${ordersFilter}".`
+                : "Use '+ Create Order' to add one."}
+            </p>
+          </div>
+        ) : (
+          filteredUnifiedOrders.map((ord) => {
+            const totalPcs = (ord.items || []).reduce(
+              (s: number, it: any) => s + Math.max(1, Number(it.qty ?? it.quantity ?? 1)),
+              0
+            );
+            const isPaid = String(ord.paymentStatus || "").toLowerCase() === "paid";
+            return (
+              <div
+                key={`mob_${ord.orderNumber}`}
+                className="bg-white rounded-2xl border border-neutral-200/80 p-3.5 shadow-2xs space-y-2.5 text-xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono font-bold text-emerald-700 truncate">{ord.orderNumber}</div>
+                    <div className="font-semibold text-neutral-900 truncate">{ord.customerName || "Customer"}</div>
+                    {ord.customerPhone && (
+                      <div className="text-[11px] text-neutral-500 font-mono truncate">{ord.customerPhone}</div>
+                    )}
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-extrabold text-sm text-neutral-900">
+                      ₹{Number(ord.amount || 0).toLocaleString("en-IN")}
+                    </div>
+                    <div className="text-[10px] text-neutral-400">{ord.date}</div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-600 bg-neutral-50 rounded-xl px-2.5 py-1.5">
+                  <span className="truncate min-w-0">
+                    {ord.items?.[0]?.name || `${ord.itemsCount || 1} items`}
+                    {ord.items?.length > 1 ? ` +${ord.items.length - 1} more` : ""}
+                  </span>
+                  <span className="shrink-0 whitespace-nowrap font-bold text-emerald-700">
+                    {totalPcs || ord.itemsCount || 1} pcs
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {isPaid ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 inline-flex items-center gap-1 whitespace-nowrap">
+                        <Check className="h-3 w-3" /> Paid
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleMarkOrderAsPaid(ord)}
+                        className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        Pending · ✓ Mark Paid
+                      </button>
+                    )}
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-900 border border-sky-200 whitespace-nowrap">
+                      {ord.orderStatus || "Pending"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-neutral-100">
+                  {onOpenAddProductsModal && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAddProductsModal(ord)}
+                      className="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="h-3 w-3" /> Update
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedOrderForView(ord);
+                      setEditTrackingNumber(ord.trackingNumber || "");
+                      setShowTrackingModal(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-800 text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Tag className="h-3 w-3 text-emerald-600" />
+                    <span className="truncate max-w-[90px]">{ord.trackingNumber || "Tracking ID"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedOrderForView(ord);
+                      setStatusUpdateChoice(ord.orderStatus || "Processing");
+                      setCustomStatusMessage("");
+                      setIsEditingStatusTemplate(false);
+                      setShowStatusModal(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Truck className="h-3 w-3" /> Shipping
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedOrderForView(ord);
+                      setActiveNav("order_details");
+                    }}
+                    className="ml-auto px-2.5 py-1.5 rounded-lg bg-neutral-900 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Eye className="h-3 w-3" /> View
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Desktop / Tablet Orders Table (>= 768px) */}
+      <div className="hidden md:block bg-white rounded-2xl border border-neutral-200/80 shadow-2xs overflow-hidden">
         <div className="overflow-x-auto w-full overscroll-x-contain scrollbar-thin">
           <table className="w-full min-w-[1060px] text-left text-xs">
             <thead className="bg-neutral-50 text-neutral-500 border-b border-neutral-200/80 text-[11px] uppercase tracking-wider font-semibold">

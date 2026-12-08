@@ -184,6 +184,28 @@ export async function POST(req: Request) {
       console.error(`[Order Sync Failure] Razorpay Order #${order_id} failed to sync to CRM:`, crmErr?.message || crmErr);
     }
 
+    // 4.5. Trusted Payment Verification & CRM Reconciliation (idempotent, updates disk/Mongo/PG & sends receipt)
+    let verifyOutcome: any = null;
+    try {
+      const { verifyAndFinalizeTrustedPayment } = await import("../../../../../backend/lib/payment-verification.server.ts");
+      verifyOutcome = await verifyAndFinalizeTrustedPayment({
+        orderId: order_id,
+        provider: "razorpay",
+        transactionId: razorpay_payment_id,
+        paidAmountInr: Number(amount) || 0,
+        customerPhone: contact?.phone || "",
+        customerName: contact?.name || "Customer",
+      });
+      if (!verifyOutcome.success && verifyOutcome.state === "PAYMENT_REQUIRES_ADMIN_REVIEW") {
+        return Response.json(
+          { success: false, error: verifyOutcome.error || "Payment amount mismatch", state: verifyOutcome.state },
+          { status: 400 }
+        );
+      }
+    } catch (verifyErr: any) {
+      console.warn("[Razorpay Verify] Payment reconciliation note:", verifyErr?.message || verifyErr);
+    }
+
     // 5. Send confirmation notification email to admin/team
     try {
       await sendAdminEmailNotification({

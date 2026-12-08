@@ -533,7 +533,7 @@ export const LeadsModule: React.FC<LeadsModuleProps> = ({
             <button
               key={tab.id}
               onClick={() => setActiveSubTab(tab.id as any)}
-              className={`px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-2 shrink-0 cursor-pointer ${
+              className={`px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-2 shrink-0 whitespace-nowrap cursor-pointer ${
                 isActive
                   ? "bg-emerald-600 text-white shadow-2xs"
                   : "text-neutral-600 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 hover:text-neutral-900"
@@ -554,9 +554,9 @@ export const LeadsModule: React.FC<LeadsModuleProps> = ({
           {/* Section A: B2B Wholesale Pipeline Metrics */}
           {(businessFilter === "all" || businessFilter === "b2b_wholesale") && metrics && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="font-extrabold text-xs uppercase tracking-wider text-amber-900 dark:text-amber-200 flex items-center gap-2">
-                  <Building2 className="h-4 w-4 text-amber-600" /> B2B Wholesale Pipeline Performance
+                  <Building2 className="h-4 w-4 text-amber-600 shrink-0" /> B2B Wholesale Pipeline Performance
                 </span>
                 <span className="text-[11px] text-neutral-500">
                   Target: Shopkeepers, Supermarkets, Ayurvedic Pharmacies
@@ -659,9 +659,9 @@ export const LeadsModule: React.FC<LeadsModuleProps> = ({
           {/* Section B: B2C Retail Pipeline Metrics */}
           {(businessFilter === "all" || businessFilter === "b2c_retail") && metrics && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="font-extrabold text-xs uppercase tracking-wider text-sky-900 dark:text-sky-200 flex items-center gap-2">
-                  <ShoppingBag className="h-4 w-4 text-sky-600" /> B2C Retail Enquiries & Assisted Purchases
+                  <ShoppingBag className="h-4 w-4 text-sky-600 shrink-0" /> B2C Retail Enquiries & Assisted Purchases
                 </span>
                 <span className="text-[11px] text-neutral-500">
                   Target: market.prajnaa.in Storefront Enquiries & Cart Recovery
@@ -1496,7 +1496,8 @@ export const LeadsModule: React.FC<LeadsModuleProps> = ({
       {/* ========================================================================= */}
       {activeSubTab === "quotes" && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-neutral-200/80 dark:border-slate-800 shadow-2xs overflow-hidden">
-          <table className="w-full text-left text-xs">
+          <div className="overflow-x-auto w-full">
+          <table className="w-full min-w-[720px] text-left text-xs">
             <thead className="bg-neutral-50/70 dark:bg-slate-800/60 border-b border-neutral-200 dark:border-slate-700 text-neutral-500 font-bold uppercase text-[10px] tracking-wider">
               <tr>
                 <th className="p-3 pl-4">Quote #</th>
@@ -1604,6 +1605,7 @@ export const LeadsModule: React.FC<LeadsModuleProps> = ({
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

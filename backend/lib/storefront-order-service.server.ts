@@ -901,6 +901,61 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
       };
       saveStoredMessage(msgRecord);
 
+      // If Online / UPI / QR payment is selected and not yet paid, automatically dispatch Payment QR & log PAYMENT_QR_SENT
+      const isOnlineQrUnpaid =
+        !/cod|cash on delivery/i.test(String(paymentMethod || "")) &&
+        String(paymentStatus || "").toLowerCase() !== "paid" &&
+        /(?:upi|qr|online|prepaid|gpay|phonepe|paytm)/i.test(String(paymentMethod || ""));
+
+      if (isOnlineQrUnpaid) {
+        try {
+          const { sendWhatsAppPaymentQr } = await import("./whatsapp.server.ts");
+          const { recordPaymentEvent } = await import("./payment-verification.server.ts");
+          const qrRes = await sendWhatsAppPaymentQr({
+            to: targetRecipientPhone,
+            customerName: displayCustName,
+            orderNumber: crmOrderId,
+            amountInr: Math.round(totalAmount),
+          });
+          const qrMsgRecord = {
+            id: qrRes.messageId || `msg_sf_qr_${Date.now()}`,
+            direction: "outbound",
+            sender: "business",
+            from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
+            to: targetRecipientPhone,
+            customerName,
+            text: qrRes.caption || `Payment QR for Order #${crmOrderId}`,
+            type: qrRes.mediaId ? "image" : "payment_qr",
+            mediaId: qrRes.mediaId || null,
+            isQr: true,
+            qrAmount: Math.round(totalAmount),
+            timestamp: new Date(Date.now() + 5).toISOString(),
+            status: qrRes.success ? "sent" : "failed",
+            error: qrRes.error || undefined,
+            orderNumber: crmOrderId,
+            createdAt: new Date(Date.now() + 5),
+          };
+          saveStoredMessage(qrMsgRecord);
+          if (db) {
+            await db.collection("crm_messages").updateOne(
+              { id: qrMsgRecord.id },
+              { $setOnInsert: qrMsgRecord },
+              { upsert: true }
+            );
+          }
+          await recordPaymentEvent({
+            orderNumber: crmOrderId,
+            customerPhone: targetRecipientPhone,
+            provider: "upi_qr",
+            expectedAmountInr: Math.round(totalAmount),
+            state: qrRes.success ? "PAYMENT_QR_SENT" : "PAYMENT_PENDING",
+            note: qrRes.success ? "Auto QR dispatched on storefront order" : `QR dispatch failed: ${qrRes.error}`,
+          });
+        } catch (qrErr) {
+          console.warn("[Storefront Order Service] Auto QR dispatch note:", qrErr);
+        }
+      }
+
       try {
         if (db) {
           await db.collection("crm_messages").updateOne(
@@ -940,16 +995,60 @@ export async function sendStorefrontWhatsAppConfirmation(params: {
       };
     }
 
+    const failedErr = sendResult.error || "Failed to deliver WhatsApp message";
+    const failedMsgRecord = {
+      id: `msg_sf_fail_${Date.now()}`,
+      direction: "outbound",
+      sender: "business",
+      from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
+      to: targetRecipientPhone,
+      customerName,
+      text: messageText,
+      timestamp: new Date().toISOString(),
+      status: "failed",
+      error: failedErr,
+      orderNumber: crmOrderId,
+      createdAt: new Date(),
+    };
+    saveStoredMessage(failedMsgRecord);
+    if (db) {
+      try {
+        await db.collection("crm_messages").updateOne(
+          { id: failedMsgRecord.id },
+          { $setOnInsert: failedMsgRecord },
+          { upsert: true }
+        );
+      } catch {}
+    }
+
     return {
       status: "failed",
-      error: sendResult.error || "Failed to deliver WhatsApp message",
+      messageId: failedMsgRecord.id,
+      error: failedErr,
       templateChosen,
     };
   } catch (err: any) {
     console.warn("[Storefront Order Service] WhatsApp confirmation dispatch note:", err?.message || err);
+    const excErr = err?.message || "WhatsApp sending exception";
+    const failedMsgRecord = {
+      id: `msg_sf_exc_${Date.now()}`,
+      direction: "outbound",
+      sender: "business",
+      from: process.env.ADMIN_WHATSAPP_NUMBER || "918091265690",
+      to: targetRecipientPhone,
+      customerName,
+      text: messageText,
+      timestamp: new Date().toISOString(),
+      status: "failed",
+      error: excErr,
+      orderNumber: crmOrderId,
+      createdAt: new Date(),
+    };
+    saveStoredMessage(failedMsgRecord);
     return {
       status: "failed",
-      error: err?.message || "WhatsApp sending exception",
+      messageId: failedMsgRecord.id,
+      error: excErr,
       templateChosen,
     };
   }

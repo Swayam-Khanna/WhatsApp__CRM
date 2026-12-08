@@ -477,7 +477,7 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
       const inboundMs = new Date(inboundRecord.timestamp).getTime() || Date.now();
       const replyDate = new Date(Math.max(Date.now(), inboundMs + 1));
 
-      const autoReplyRecord = {
+      const autoReplyRecord: any = {
         id: `msg_auto_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         direction: "outbound",
         sender: "business",
@@ -501,6 +501,25 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
           amountInr: botResult.sendPaymentQr.amountInr,
           customCaption: autoReplyText,
         });
+        autoReplyRecord.type = sendResult?.mediaId ? "image" : "payment_qr";
+        autoReplyRecord.mediaId = sendResult?.mediaId || null;
+        autoReplyRecord.isQr = true;
+        autoReplyRecord.qrAmount = botResult.sendPaymentQr.amountInr || 0;
+        autoReplyRecord.orderNumber = botResult.sendPaymentQr.orderNumber || null;
+
+        if (sendResult?.success && botResult.sendPaymentQr.orderNumber) {
+          try {
+            const { recordPaymentEvent } = await import("../../../../backend/lib/payment-verification.server.ts");
+            await recordPaymentEvent({
+              orderNumber: botResult.sendPaymentQr.orderNumber,
+              customerPhone: msg.fromPhone,
+              provider: "upi_qr",
+              expectedAmountInr: botResult.sendPaymentQr.amountInr || undefined,
+              state: "PAYMENT_QR_SENT",
+              note: "Payment QR sent via WhatsApp bot",
+            });
+          } catch {}
+        }
       } else {
         for (let attempt = 1; attempt <= 3; attempt++) {
           try {
@@ -520,16 +539,23 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
       }
 
       autoReplyRecord.id = sendResult?.messageId || autoReplyRecord.id;
-      autoReplyRecord.status = "sent";
+      autoReplyRecord.status = sendResult?.success ? "sent" : "failed";
+      if (!sendResult?.success && sendResult?.error) {
+        (autoReplyRecord as any).error = sendResult.error;
+      }
       autoReplyRecord.mode = sendResult?.mode || "cloud_api";
       saveStoredMessage(autoReplyRecord);
 
-      // Mark message as SENT in the lock state machine
-      await markMessageReplySent(msg.id, {
-        replyMessageId: autoReplyRecord.id,
-        replyText: autoReplyText,
-        mode: autoReplyRecord.mode,
-      });
+      // Mark message as SENT or FAILED in the lock state machine
+      if (sendResult?.success) {
+        await markMessageReplySent(msg.id, {
+          replyMessageId: autoReplyRecord.id,
+          replyText: autoReplyText,
+          mode: autoReplyRecord.mode,
+        });
+      } else {
+        await markMessageReplyFailed(msg.id, sendResult?.error || "WhatsApp auto-reply dispatch failed");
+      }
 
       if (isPostgresAvailable()) {
         try {
@@ -544,7 +570,7 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
               customerName: resolvedCustomerName,
               text: autoReplyText,
               timestamp: new Date(autoReplyRecord.timestamp),
-              status: "sent",
+              status: autoReplyRecord.status,
               isAutomated: true,
               mode: autoReplyRecord.mode,
               createdAt: autoReplyRecord.createdAt,
@@ -574,6 +600,16 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
     // Update in-memory & disk feed with accurate delivery status
     const effectiveStatus = st.status;
     updateStoredMessageStatus(st.messageId, effectiveStatus, st.error);
+
+    // Update PostgreSQL if available
+    if (isPostgresAvailable()) {
+      try {
+        await pgDb
+          .update(crmMessages)
+          .set({ status: effectiveStatus })
+          .where(eq(crmMessages.id, st.messageId));
+      } catch (pgStErr) {}
+    }
 
     // Update MongoDB Atlas
     if (db) {

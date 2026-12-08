@@ -1720,6 +1720,17 @@ export async function processAiShoppingAssistantMessage(
     }
 
     try {
+      const { recordPaymentEvent } = await import("./payment-verification.server.ts");
+      await recordPaymentEvent({
+        orderNumber: orderNumber || "UNLINKED",
+        customerPhone: cleanPhone,
+        provider: "upi_qr",
+        state: "PAYMENT_REQUIRES_ADMIN_REVIEW",
+        note: `Customer submitted payment proof (never auto-marked paid): "${rawText.slice(0, 100)}"`,
+      });
+    } catch {}
+
+    try {
       saveStoredNotification({
         id: `notif_pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         type: "payment_screenshot",

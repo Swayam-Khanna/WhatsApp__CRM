@@ -58,8 +58,8 @@ export function MarketingHeader() {
             <span className="flex items-center gap-1 font-medium truncate">
               <Truck className="h-3 w-3 text-accent shrink-0" /> Farm to doorstep, across India
             </span>
-            <span className="opacity-45 shrink-0">|</span>
-            <span className="text-emerald-300 font-bold shrink-0">
+            <span className="opacity-45 shrink-0 hidden sm:inline">|</span>
+            <span className="text-emerald-300 font-bold shrink-0 hidden sm:inline">
               🌱 100% TRACEABLE
             </span>
             <span className="opacity-45 shrink-0 hidden md:inline">|</span>
@@ -72,16 +72,16 @@ export function MarketingHeader() {
               💬 WhatsApp: +91 80912 65690
             </a>
           </div>
-          <div className="flex items-center gap-2 sm:gap-4 text-[10px] sm:text-[11px] shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-4 text-[10px] sm:text-[11px] shrink-0 whitespace-nowrap">
             <a
               href="https://wa.me/918091265690"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-amber-300 font-semibold md:hidden hover:text-white transition"
+              className="text-amber-300 font-semibold hidden sm:inline md:hidden hover:text-white transition"
             >
               WhatsApp Support
             </a>
-            <span className="opacity-30 md:hidden">|</span>
+            <span className="opacity-30 hidden sm:inline md:hidden">|</span>
             <Link href="/track-order" className="hover:text-accent transition duration-200">
               Track Order
             </Link>
@@ -99,9 +99,9 @@ export function MarketingHeader() {
           isScrolled ? "shadow-sm" : ""
         }`}
       >
-        <div className="container-prj flex items-center justify-between gap-4">
+        <div className="container-prj flex items-center justify-between gap-2 sm:gap-4">
           {/* Logo */}
-          <div className="flex-shrink-0 transition-transform duration-300 hover:scale-105">
+          <div className="flex-shrink-0 min-w-0 transition-transform duration-300 hover:scale-105">
             <Logo />
           </div>
 
@@ -194,7 +194,7 @@ export function MarketingHeader() {
             <Link
               href={accountHref}
               aria-label={user ? "Account" : "Sign in"}
-              className="h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full text-foreground/75 hover:bg-secondary/60 hover:text-primary transition-all duration-200 flex"
+              className="h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-full text-foreground/75 hover:bg-secondary/60 hover:text-primary transition-all duration-200 flex shrink-0"
             >
               <User className="h-4 w-4 sm:h-[18px] sm:w-[18px]" />
             </Link>
@@ -203,7 +203,7 @@ export function MarketingHeader() {
             <Link
               href="/wishlist"
               aria-label="Wishlist"
-              className="relative inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full text-foreground/75 hover:bg-secondary/60 hover:text-primary transition-all duration-200"
+              className="relative inline-flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-full text-foreground/75 hover:bg-secondary/60 hover:text-primary transition-all duration-200 shrink-0"
             >
               <Heart className="h-4 w-4 sm:h-[18px] sm:w-[18px]" />
               {wishlistCount > 0 && (
@@ -217,7 +217,7 @@ export function MarketingHeader() {
             <Link
               href="/cart"
               aria-label="Cart"
-              className="relative inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full text-foreground/75 hover:bg-secondary/60 hover:text-primary transition-all duration-200"
+              className="relative inline-flex h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-full text-foreground/75 hover:bg-secondary/60 hover:text-primary transition-all duration-200 shrink-0"
             >
               <ShoppingBag className="h-4 w-4 sm:h-[18px] sm:w-[18px]" />
               {count > 0 && (
@@ -231,7 +231,7 @@ export function MarketingHeader() {
             <button
               onClick={() => setOpen((v) => !v)}
               aria-label="Toggle menu"
-              className="md:hidden h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full text-foreground/75 hover:bg-secondary/60 hover:text-primary transition-all flex cursor-pointer shrink-0"
+              className="md:hidden h-8 w-8 sm:h-10 sm:w-10 items-center justify-center rounded-full text-foreground/75 hover:bg-secondary/60 hover:text-primary transition-all flex cursor-pointer shrink-0"
             >
               {open ? <X className="h-4.5 w-4.5" /> : <Menu className="h-4.5 w-4.5" />}
             </button>

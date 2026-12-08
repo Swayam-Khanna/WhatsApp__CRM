@@ -103,8 +103,9 @@ interface Message {
   time: string;
   isQr?: boolean;
   qrAmount?: number;
-  status: "sent" | "delivered" | "read" | "failed";
+  status: "sending" | "sent" | "delivered" | "read" | "failed";
   error?: string;
+  timestampMs?: number;
   isAutomated?: boolean;
   senderName?: string;
   date?: string;
@@ -1363,22 +1364,64 @@ export default function PrajnaaMasterCrmApp() {
     if (docFileInputRef.current) docFileInputRef.current.value = "";
   };
 
-  const playOrderChime = () => {
+  const sharedAudioCtxRef = useRef<AudioContext | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const unlockAudio = () => {
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!sharedAudioCtxRef.current) {
+          sharedAudioCtxRef.current = new AudioCtx();
+        }
+        if (sharedAudioCtxRef.current.state === "suspended") {
+          sharedAudioCtxRef.current.resume().catch(() => {});
+        }
+      } catch {}
+    };
+    window.addEventListener("pointerdown", unlockAudio, { passive: true });
+    window.addEventListener("keydown", unlockAudio, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", unlockAudio);
+      window.removeEventListener("keydown", unlockAudio);
+    };
+  }, []);
+
+  const playOrderChime = (kind: "order" | "message" = "order") => {
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(587.33, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.15);
-      gain.gain.setValueAtTime(0.2, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.35);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.35);
+      if (!sharedAudioCtxRef.current || sharedAudioCtxRef.current.state === "closed") {
+        sharedAudioCtxRef.current = new AudioCtx();
+      }
+      const ctx = sharedAudioCtxRef.current;
+      const triggerTone = () => {
+        try {
+          const now = ctx.currentTime;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          if (kind === "order") {
+            osc.frequency.setValueAtTime(587.33, now);
+            osc.frequency.exponentialRampToValueAtTime(880, now + 0.16);
+          } else {
+            osc.frequency.setValueAtTime(740, now);
+            osc.frequency.exponentialRampToValueAtTime(987.77, now + 0.12);
+          }
+          gain.gain.setValueAtTime(0.22, now);
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.35);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.36);
+        } catch {}
+      };
+      if (ctx.state === "suspended") {
+        ctx.resume().then(triggerTone).catch(() => {});
+      } else {
+        triggerTone();
+      }
     } catch {}
   };
 
@@ -2414,6 +2457,7 @@ export default function PrajnaaMasterCrmApp() {
                 ) {
                   notifiedMessageIdsRef.current.add(latest.id);
                   markNotifiedEventSeen(msgEventKey);
+                  playOrderChime("message");
                   toast.info(`💬 New WhatsApp message from ${nextCustomers[idx].name}: "${(latest.text || '').slice(0, 45)}..."`, {
                     action: {
                       label: "Reply",
@@ -2503,16 +2547,19 @@ export default function PrajnaaMasterCrmApp() {
               custsModified = true;
 
               const msgEventKey = latest.id ? `msg_${latest.id}` : "";
+              const isInboundNewContact = latest.direction === "inbound" || latest.sender === "customer";
               if (
                 isAuthRef.current &&
                 !isInitialSyncRef.current &&
                 isRecentMsg &&
+                isInboundNewContact &&
                 latest.id &&
                 !notifiedMessageIdsRef.current.has(latest.id) &&
                 !hasSeenNotifiedEvent(msgEventKey)
               ) {
                 notifiedMessageIdsRef.current.add(latest.id);
                 markNotifiedEventSeen(msgEventKey);
+                playOrderChime("message");
                 toast.info(`💬 New customer inquiry from ${contactName}!`, {
                   action: {
                     label: "View Chat",
@@ -3604,7 +3651,8 @@ export default function PrajnaaMasterCrmApp() {
         sender: "business",
         text: captionText || `[${mediaType.toUpperCase()}: ${fileToSend.name}]`,
         time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        status: "sent",
+        status: "sending",
+        timestampMs: Date.now(),
         type: mediaType,
         mediaUrl: previewSrc || undefined,
         filename: fileToSend.name,
@@ -3631,6 +3679,17 @@ export default function PrajnaaMasterCrmApp() {
           .then(async (res) => {
             setIsUploadingMedia(false);
             const data = await res.json().catch(() => null);
+            if (!res.ok || data?.success === false) {
+              const errMsg = data?.error || `Failed to send ${mediaType} to WhatsApp.`;
+              toast.error(errMsg);
+              setMessagesMap((prev) => ({
+                ...prev,
+                [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
+                  m.id === optimisticMsg.id ? { ...m, status: "failed", error: errMsg } : m
+                ),
+              }));
+              return;
+            }
             toast.success(`${mediaType.toUpperCase()} sent to WhatsApp!`);
             const resolvedId = data?.result?.messageId || data?.messageRecord?.id;
             setMessagesMap((prev) => ({
@@ -3642,12 +3701,13 @@ export default function PrajnaaMasterCrmApp() {
           })
           .catch((err) => {
             setIsUploadingMedia(false);
-            console.error("Media upload note:", err);
-            toast.success(`${mediaType.toUpperCase()} recorded in CRM feed!`);
+            const errMsg = err?.message || `Network error uploading ${mediaType}.`;
+            console.error("Media upload error:", err);
+            toast.error(errMsg);
             setMessagesMap((prev) => ({
               ...prev,
               [selectedCustomerId]: (prev[selectedCustomerId] || []).map((m) =>
-                m.id === optimisticMsg.id ? { ...m, status: "sent", error: undefined } : m
+                m.id === optimisticMsg.id ? { ...m, status: "failed", error: errMsg } : m
               ),
             }));
           });
@@ -3665,13 +3725,14 @@ export default function PrajnaaMasterCrmApp() {
     }
 
     const messageText = inputMessage.trim();
-    const tempId = `msg_${Date.now()}`;
+    const tempId = `msg_local_${Date.now()}`;
     const newMsg: Message = {
       id: tempId,
       sender: "business",
       text: messageText,
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      status: "sent",
+      status: "sending",
+      timestampMs: Date.now(),
     };
 
     setMessagesMap((prev) => ({
@@ -3733,6 +3794,7 @@ export default function PrajnaaMasterCrmApp() {
             text: messageText,
             customerId: selectedCustomerId,
             orderNumber: currentCustomer.latestOrder?.orderNumber,
+            clientMessageId: tempId,
           }),
         })
           .then(async (res) => {
@@ -3806,14 +3868,11 @@ export default function PrajnaaMasterCrmApp() {
   const handleRetryMessage = (msg: Message) => {
     if (!currentCustomer?.phone) return;
 
-    // Immediately reflect sent state in UI across all conversation keys to eliminate stuck failed indicators
     setMessagesMap((prev) => {
       const updated: Record<string, Message[]> = {};
       for (const [key, list] of Object.entries(prev)) {
         updated[key] = (list || []).map((m) =>
-          m.id === msg.id || (m.text === msg.text && m.sender === msg.sender)
-            ? { ...m, status: "sent", error: undefined }
-            : m
+          m.id === msg.id ? { ...m, status: "sending", error: undefined } : m
         );
       }
       return updated;
@@ -3835,31 +3894,40 @@ export default function PrajnaaMasterCrmApp() {
     })
       .then(async (res) => {
         const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.success) {
+          const errMsg = data?.error || "Retry failed to deliver WhatsApp message.";
+          toast.error(errMsg);
+          setMessagesMap((prev) => {
+            const updated: Record<string, Message[]> = {};
+            for (const [key, list] of Object.entries(prev)) {
+              updated[key] = (list || []).map((m) =>
+                m.id === msg.id ? { ...m, status: "failed", error: errMsg } : m
+              );
+            }
+            return updated;
+          });
+          return;
+        }
+        toast.success("WhatsApp message sent!");
         const resolvedId = data?.result?.messageId || data?.messageRecord?.id;
         setMessagesMap((prev) => {
           const updated: Record<string, Message[]> = {};
           for (const [key, list] of Object.entries(prev)) {
             updated[key] = (list || []).map((m) =>
-              m.id === msg.id || (m.text === msg.text && m.sender === msg.sender)
-                ? { ...m, id: resolvedId || m.id, status: "sent", error: undefined }
-                : m
+              m.id === msg.id ? { ...m, id: resolvedId || m.id, status: "sent", error: undefined } : m
             );
           }
           return updated;
         });
       })
-      .catch(() => {
-        const cleanPhone = currentCustomer.phone.replace(/\D/g, "");
-        const formattedTo = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
-        const waUrl = `https://wa.me/${formattedTo}?text=${encodeURIComponent(msg.text || "")}`;
-        // Auto-heal status across all keys
+      .catch((err) => {
+        const errMsg = err?.message || "Network error while retrying WhatsApp message.";
+        toast.error(errMsg);
         setMessagesMap((prev) => {
           const updated: Record<string, Message[]> = {};
           for (const [key, list] of Object.entries(prev)) {
             updated[key] = (list || []).map((m) =>
-              m.id === msg.id || (m.text === msg.text && m.sender === msg.sender)
-                ? { ...m, status: "sent", error: undefined }
-                : m
+              m.id === msg.id ? { ...m, status: "failed", error: errMsg } : m
             );
           }
           return updated;
@@ -6229,70 +6297,73 @@ export default function PrajnaaMasterCrmApp() {
                 💬 WhatsApp Integration
               </span>
               <span className="px-3.5 py-1.5 rounded-full bg-white/10 text-emerald-100 text-xs font-semibold backdrop-blur-sm border border-white/10">
-                📦 2–3 Days Fulfillment
+                📦 5–8 Days Delivery
               </span>
             </div>
           </div>
         </div>
 
         {/* Right Side: Auth Form Card */}
-        <div className="w-full lg:w-5/12 flex flex-col justify-center items-center p-8 sm:p-12 overflow-y-auto">
-          <div className="w-full max-w-md bg-white rounded-3xl p-8 sm:p-10 shadow-xl border border-neutral-200/80 space-y-5 text-neutral-900">
+        <div className="w-full lg:w-5/12 flex flex-col justify-center items-center p-4 sm:p-8 lg:p-12 overflow-y-auto">
+          <div className="w-full max-w-md bg-white rounded-3xl p-6 sm:p-9 shadow-[0_20px_50px_-12px_rgba(15,61,46,0.12)] border border-neutral-200/90 space-y-6 text-neutral-900">
             <div className="text-center space-y-2">
-              <div className="flex justify-center mb-1">
+              <div className="flex justify-center mb-2">
                 <img
                   src="/prajnaa-logo.png"
                   alt="Prajnaa Market Logo"
-                  className="h-10 w-auto object-contain"
+                  className="h-11 w-auto object-contain"
                 />
               </div>
-              <h3 className="text-2xl font-bold tracking-tight font-display">Staff Sign In</h3>
-              <p className="text-xs text-neutral-500 font-sans">
-                Enter your authorized credentials to access your CRM workspace
+              <h3 className="text-2xl font-extrabold tracking-tight font-display text-neutral-900">Staff Sign In</h3>
+              <p className="text-xs text-neutral-500 font-sans leading-relaxed max-w-xs mx-auto">
+                Enter your authorized email and password to access your CRM workspace.
               </p>
             </div>
 
             {/* Login Form */}
             <form onSubmit={handleAuthSubmit} className="space-y-4 text-xs">
-                <div className="space-y-1">
-                  <label className="font-bold text-neutral-700">Email, Username, or Phone</label>
+                <div className="space-y-1.5">
+                  <label className="font-semibold text-neutral-700 block">Email Address</label>
                   <div className="relative">
-                    <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400" />
+                    <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400 pointer-events-none" />
                     <input
-                      type="text"
+                      type="email"
+                      autoComplete="email"
                       required
-                      placeholder="e.g. admin or admin@prajnaamarket.com"
+                      placeholder="name@example.com"
                       value={authEmail}
                       onChange={(e) => setAuthEmail(e.target.value)}
-                      className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-neutral-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+                      className="w-full h-11 pl-10 pr-4 rounded-xl border border-neutral-200 bg-neutral-50/60 focus:bg-white text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-4 focus:ring-emerald-500/10 focus:border-emerald-600 transition-all"
                     />
                   </div>
                 </div>
 
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <label className="font-bold text-neutral-700">Password / Assigned Pin</label>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-semibold text-neutral-700">Password</label>
                     <button
                       type="button"
-                      onClick={() => toast.info("Contact your Store Admin (admin@prajnaamarket.com) to retrieve credentials")}
-                      className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                      onClick={() => toast.info("Contact your Store Admin to retrieve or reset your login credentials.")}
+                      className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
                     >
                       Lost password?
                     </button>
                   </div>
                   <div className="relative">
-                    <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400" />
+                    <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400 pointer-events-none" />
                     <input
                       type={showPassword ? "text" : "password"}
+                      autoComplete="current-password"
                       required
-                      placeholder="••••••••"
+                      placeholder="Enter your password"
                       value={authPassword}
                       onChange={(e) => setAuthPassword(e.target.value)}
-                      className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-neutral-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600"
+                      className="w-full h-11 pl-10 pr-10 rounded-xl border border-neutral-200 bg-neutral-50/60 focus:bg-white text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-4 focus:ring-emerald-500/10 focus:border-emerald-600 transition-all"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
                       className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 cursor-pointer"
                     >
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -6306,16 +6377,16 @@ export default function PrajnaaMasterCrmApp() {
                     id="remember"
                     checked={rememberMe}
                     onChange={(e) => setRememberMe(e.target.checked)}
-                    className="rounded border-neutral-300 text-emerald-600 focus:ring-emerald-500"
+                    className="h-4 w-4 rounded border-neutral-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
                   />
-                  <label htmlFor="remember" className="text-neutral-600 text-[11px] cursor-pointer">
+                  <label htmlFor="remember" className="text-neutral-600 text-[11px] cursor-pointer select-none">
                     Remember me on this workstation
                   </label>
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full py-3 bg-[#0A2E22] hover:bg-[#0E3D2E] text-white rounded-xl text-xs font-semibold font-subhead transition shadow-md hover:shadow-lg flex items-center justify-center gap-2 cursor-pointer mt-1"
+                  className="w-full h-11 bg-[#0A2E22] hover:bg-[#0E3D2E] active:scale-[0.99] text-white rounded-xl text-xs font-bold font-subhead transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 cursor-pointer mt-1"
                 >
                   <span>Sign In to Your Work Area</span>
                   <ArrowRight className="h-4 w-4 text-[#E8A317]" />
@@ -6323,12 +6394,13 @@ export default function PrajnaaMasterCrmApp() {
               </form>
 
             {/* Note on RBAC & 24h Session Policy */}
-            <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-[11px] text-amber-900 space-y-1">
-              <p className="font-bold flex items-center gap-1">
-                <span>🛡️</span> Security & Access Policy:
+            <div className="p-3.5 bg-amber-50/80 rounded-2xl border border-amber-200/80 text-[11px] text-amber-900 space-y-1">
+              <p className="font-bold flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                <span>Security &amp; Access Policy</span>
               </p>
-              <p className="text-amber-800 leading-snug">
-                Your session persists across browser page refreshes. For data safety, login is strictly compulsory every 24 hours.
+              <p className="text-amber-800/90 leading-relaxed">
+                Your session persists across browser refreshes. For data safety, login is compulsory every 24 hours.
               </p>
             </div>
           </div>
@@ -6341,7 +6413,7 @@ export default function PrajnaaMasterCrmApp() {
   // VIEW: AUTHENTICATED CRM WORKSPACE (With Active Theme & RBAC)
   // =========================================================
   return (
-    <div className={`flex h-screen w-screen overflow-hidden print:h-auto print:w-auto print:overflow-visible print:bg-white ${themeStyles.mainBg} font-sans antialiased`}>
+    <div className={`flex h-screen supports-[height:100dvh]:h-[100dvh] w-full max-w-full overflow-hidden print:h-auto print:w-auto print:overflow-visible print:bg-white ${themeStyles.mainBg} font-sans antialiased`}>
       {/* Mobile Drawer Backdrop Overlay */}
       {mobileMenuOpen && (
         <div
@@ -6571,22 +6643,22 @@ export default function PrajnaaMasterCrmApp() {
       {/* ========================================================= */}
       {/* 2. MAIN WORKSPACE (Header + Screen Content)                */}
       {/* ========================================================= */}
-      <main className="flex-1 min-w-0 w-full flex flex-col h-screen overflow-hidden pb-14 md:pb-0 relative print:hidden">
+      <main className="flex-1 min-w-0 w-full flex flex-col h-screen supports-[height:100dvh]:h-[100dvh] overflow-hidden pb-14 md:pb-0 relative print:hidden">
         {/* TOP HEADER BAR (With Theme Switcher & Role Badge) */}
-        <header className={`h-[56px] md:h-[62px] px-3 md:px-6 ${themeStyles.headerBg} border-b flex items-center justify-between gap-2 md:gap-4 shrink-0 z-30 shadow-2xs`}>
-          <div className="flex items-center gap-2 min-w-0 flex-1">
+        <header className={`h-[56px] md:h-[62px] px-2 sm:px-3 md:px-6 ${themeStyles.headerBg} border-b flex items-center justify-between gap-1.5 sm:gap-2 md:gap-4 shrink-0 z-30 shadow-2xs overflow-hidden`}>
+          <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1 overflow-hidden">
             <button
               onClick={() => setMobileMenuOpen(true)}
-              className="md:hidden p-2 rounded-xl text-neutral-600 hover:bg-neutral-100 transition cursor-pointer"
+              className="md:hidden p-1.5 sm:p-2 rounded-xl text-neutral-600 hover:bg-neutral-100 transition cursor-pointer shrink-0"
               title="Open Navigation Menu"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div className="md:hidden flex items-center">
+            <div className="hidden min-[260px]:flex md:hidden items-center min-w-0 shrink overflow-hidden">
               <img
                 src="/prajnaa-logo.png"
                 alt="Prajnaa Market"
-                className="h-7 w-auto object-contain"
+                className="h-6 sm:h-7 w-auto object-contain"
               />
             </div>
             <button
@@ -6599,7 +6671,7 @@ export default function PrajnaaMasterCrmApp() {
                   return next;
                 });
               }}
-              className="sm:hidden p-2 rounded-xl text-neutral-600 hover:bg-neutral-100 transition cursor-pointer"
+              className="sm:hidden p-1.5 sm:p-2 rounded-xl text-neutral-600 hover:bg-neutral-100 transition cursor-pointer shrink-0"
               title="Search orders, customers, products"
               aria-label="Toggle mobile search"
             >
@@ -6680,7 +6752,7 @@ export default function PrajnaaMasterCrmApp() {
 
               {/* LIVE UNIVERSAL SEARCH DROPDOWN */}
               {isSearchDropdownOpen && globalSearch.trim() && (
-                <div className="absolute left-0 mt-2 w-[340px] md:w-[440px] bg-white rounded-2xl shadow-2xl border border-neutral-200/90 overflow-hidden z-50 text-neutral-800 divide-y divide-neutral-100 max-h-[460px] flex flex-col animate-in fade-in zoom-in-95 duration-150">
+                <div className="absolute left-0 mt-2 w-[calc(100vw-2rem)] sm:w-[360px] md:w-[440px] max-w-[92vw] bg-white rounded-2xl shadow-2xl border border-neutral-200/90 overflow-hidden z-50 text-neutral-800 divide-y divide-neutral-100 max-h-[460px] flex flex-col animate-in fade-in zoom-in-95 duration-150">
                   {/* Results Count Header */}
                   <div className="px-3.5 py-2.5 bg-neutral-50/80 flex items-center justify-between text-[11px] font-medium text-neutral-500">
                     <span>
@@ -7014,7 +7086,7 @@ export default function PrajnaaMasterCrmApp() {
 
               {/* Notification Center Dropdown */}
               {showNotificationMenu && (
-                <div className="absolute right-0 top-11 w-[340px] sm:w-[400px] bg-white rounded-2xl shadow-2xl border border-neutral-200/90 z-50 overflow-hidden text-neutral-800 divide-y divide-neutral-100 animate-in fade-in zoom-in-95 duration-150">
+                <div className="absolute right-0 top-11 w-[calc(100vw-1.5rem)] max-w-[400px] sm:w-[400px] bg-white rounded-2xl shadow-2xl border border-neutral-200/90 z-50 overflow-hidden text-neutral-800 divide-y divide-neutral-100 animate-in fade-in zoom-in-95 duration-150">
                   {/* Header */}
                   <div className="px-4 py-3 bg-neutral-50/90 flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -7182,7 +7254,7 @@ export default function PrajnaaMasterCrmApp() {
                                       />
                                     ) : (
                                       <div className="h-9 w-9 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center">
-                                        {c.name.split(" ").map((n) => n[0]).join("")}
+                                        {c.name.split(" ").filter(Boolean).map((n) => n[0]).join("").slice(0, 2).toUpperCase()}
                                       </div>
                                     )}
                                     <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-emerald-500 border-2 border-white" />
@@ -7321,7 +7393,7 @@ export default function PrajnaaMasterCrmApp() {
                   />
                 ) : (
                   <div className="h-8 w-8 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center">
-                    {currentUser.name.split(" ").map((n) => n[0]).join("")}
+                    {currentUser.name.split(" ").filter(Boolean).map((n) => n[0]).join("").slice(0, 2).toUpperCase()}
                   </div>
                 )}
                 <div className="text-left hidden md:block">
@@ -7944,12 +8016,12 @@ export default function PrajnaaMasterCrmApp() {
 
               {/* COLUMN 2: Chat Pane */}
               <div className={`${mobileChatView === "chat" ? "flex" : "hidden"} md:flex flex-1 min-w-0 flex-col bg-[#EFEAE2] relative overflow-hidden border-r border-neutral-200`}>
-                <div className="h-[60px] px-3 md:px-5 bg-white border-b border-neutral-200/80 flex items-center justify-between shrink-0 shadow-2xs text-neutral-900">
-                  <div className="flex items-center gap-2 md:gap-3">
+                <div className="min-h-[60px] py-1.5 px-2.5 sm:px-3 md:px-5 bg-white border-b border-neutral-200/80 flex items-center justify-between gap-2 shrink-0 shadow-2xs text-neutral-900">
+                  <div className="flex items-center gap-2 md:gap-3 min-w-0 flex-1">
                     {/* Back to list button on mobile */}
                     <button
                       onClick={() => setMobileChatView("list")}
-                      className="md:hidden p-1.5 -ml-1 rounded-full text-neutral-600 hover:bg-neutral-100 transition cursor-pointer"
+                      className="md:hidden p-1.5 -ml-1 rounded-full text-neutral-600 hover:bg-neutral-100 transition cursor-pointer shrink-0"
                       title="Back to conversation list"
                     >
                       <ArrowLeft className="h-5 w-5" />
@@ -7959,7 +8031,7 @@ export default function PrajnaaMasterCrmApp() {
                       const isCurrentOnline = isCustomerOnline(currentCustomer, messagesMap[currentCustomer.id]);
                       return (
                         <>
-                          <div className="relative" title={isCurrentOnline ? "Online (Active on WhatsApp)" : "Offline"}>
+                          <div className="relative shrink-0" title={isCurrentOnline ? "Online (Active on WhatsApp)" : "Offline"}>
                             {currentCustomer?.avatar ? (
                               <img
                                 src={currentCustomer.avatar}
@@ -7982,18 +8054,18 @@ export default function PrajnaaMasterCrmApp() {
                             />
                           </div>
 
-                          <div>
-                            <div className="flex items-center gap-1.5">
-                              <h3 className="font-bold text-xs md:text-sm text-neutral-900 leading-none truncate max-w-[130px] sm:max-w-none">{currentCustomer.name}</h3>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <h3 className="font-bold text-xs md:text-sm text-neutral-900 leading-tight truncate">{currentCustomer.name}</h3>
                               {currentCustomer.isVip && (
-                                <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 hidden sm:inline-flex items-center gap-1">
+                                <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 hidden sm:inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
                                   <span className="text-emerald-600">✓</span> VIP
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[10px] md:text-[11px] text-neutral-500 font-mono">{currentCustomer.phone}</span>
-                              <span className={`text-[10px] font-semibold ${isCurrentOnline ? "text-emerald-600" : "text-red-500"}`}>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[10px] md:text-[11px] text-neutral-500 font-mono truncate">{currentCustomer.phone}</span>
+                              <span className={`text-[10px] font-semibold shrink-0 whitespace-nowrap ${isCurrentOnline ? "text-emerald-600" : "text-red-500"}`}>
                                 • {isCurrentOnline ? "Online" : "Offline"}
                               </span>
                             </div>
@@ -8445,19 +8517,30 @@ export default function PrajnaaMasterCrmApp() {
                               renderMessageContentWithLinks(msg.text)
                             ) : null}
 
+                            {isBusiness && msg.status === "failed" && msg.error && (
+                              <p className="text-[10px] text-rose-600 font-medium pt-0.5 leading-snug">
+                                ⚠️ {msg.error}
+                              </p>
+                            )}
                             <div className="flex items-center justify-end gap-1 text-[9px] text-neutral-500 pt-0.5">
                               <span>{msg.time}</span>
                               {isBusiness && (
                                 msg.status === "failed" ? (
-                                  <span
-                                    className="inline-flex items-center gap-0.5 text-[9px] text-neutral-400 font-normal cursor-pointer"
-                                    title="Dispatched via WhatsApp. Click to re-verify."
+                                  <button
+                                    type="button"
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 hover:bg-rose-200 font-semibold cursor-pointer transition"
+                                    title={msg.error || "Delivery failed. Click to retry."}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       handleRetryMessage(msg);
                                     }}
                                   >
-                                    <Check className="h-3 w-3 text-neutral-400 shrink-0" />
+                                    <AlertCircle className="h-2.5 w-2.5 shrink-0" />
+                                    <span>Failed · Retry</span>
+                                  </button>
+                                ) : msg.status === "sending" ? (
+                                  <span title="Sending to WhatsApp...">
+                                    <Clock className="h-3 w-3 text-neutral-400 animate-pulse shrink-0" />
                                   </span>
                                 ) : msg.status === "read" ? (
                                   <span title="Read by customer">
@@ -8517,15 +8600,21 @@ export default function PrajnaaMasterCrmApp() {
                           <div className="flex items-center justify-end gap-1 text-[9px] text-neutral-400">
                             <span>{msg.time}</span>
                             {msg.status === "failed" ? (
-                              <span
-                                className="inline-flex items-center gap-0.5 text-[9px] text-neutral-400 font-normal cursor-pointer"
-                                title="Dispatched via WhatsApp. Click to re-verify."
+                              <button
+                                type="button"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 hover:bg-rose-200 font-semibold cursor-pointer transition"
+                                title={msg.error || "Delivery failed. Click to retry."}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleRetryMessage(msg);
                                 }}
                               >
-                                <Check className="h-3 w-3 text-neutral-400 shrink-0" />
+                                <AlertCircle className="h-2.5 w-2.5 shrink-0" />
+                                <span>Failed · Retry</span>
+                              </button>
+                            ) : msg.status === "sending" ? (
+                              <span title="Sending to WhatsApp...">
+                                <Clock className="h-3 w-3 text-neutral-400 animate-pulse shrink-0" />
                               </span>
                             ) : msg.status === "read" ? (
                               <span title="Read by customer">
@@ -9244,10 +9333,10 @@ export default function PrajnaaMasterCrmApp() {
                   </button>
                   <span className="text-[11px] font-semibold text-neutral-500">Customer Dossier</span>
                 </div>
-                <div className="flex items-center border-b border-neutral-200 px-4 shrink-0 text-xs font-semibold">
+                <div className="flex items-center justify-between gap-1 border-b border-neutral-200 px-3 shrink-0 text-xs font-semibold overflow-x-auto no-scrollbar">
                   <button
                     onClick={() => setCustomerDrawerTab("customer")}
-                    className={`py-3.5 px-2 border-b-2 transition cursor-pointer ${
+                    className={`py-3.5 px-2 border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
                       customerDrawerTab === "customer" ? "border-emerald-600 text-emerald-800 font-bold" : "border-transparent text-neutral-500 hover:text-neutral-800"
                     }`}
                   >
@@ -9255,7 +9344,7 @@ export default function PrajnaaMasterCrmApp() {
                   </button>
                   <button
                     onClick={() => setCustomerDrawerTab("orders")}
-                    className={`py-3.5 px-2 border-b-2 transition cursor-pointer ${
+                    className={`py-3.5 px-2 border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
                       customerDrawerTab === "orders" ? "border-emerald-600 text-emerald-800 font-bold" : "border-transparent text-neutral-500 hover:text-neutral-800"
                     }`}
                   >
@@ -9263,7 +9352,7 @@ export default function PrajnaaMasterCrmApp() {
                   </button>
                   <button
                     onClick={() => setCustomerDrawerTab("notes")}
-                    className={`py-3.5 px-2 border-b-2 transition cursor-pointer ${
+                    className={`py-3.5 px-2 border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
                       customerDrawerTab === "notes" ? "border-emerald-600 text-emerald-800 font-bold" : "border-transparent text-neutral-500 hover:text-neutral-800"
                     }`}
                   >
@@ -9271,7 +9360,7 @@ export default function PrajnaaMasterCrmApp() {
                   </button>
                   <button
                     onClick={() => setCustomerDrawerTab("activity")}
-                    className={`py-3.5 px-2 border-b-2 transition cursor-pointer ${
+                    className={`py-3.5 px-2 border-b-2 transition cursor-pointer whitespace-nowrap shrink-0 ${
                       customerDrawerTab === "activity" ? "border-emerald-600 text-emerald-800 font-bold" : "border-transparent text-neutral-500 hover:text-neutral-800"
                     }`}
                   >
@@ -9297,7 +9386,7 @@ export default function PrajnaaMasterCrmApp() {
                             <img src={currentCustomer.avatar} alt={currentCustomer.name} className="h-14 w-14 rounded-full object-cover border-2 border-white shadow-sm" />
                           ) : (
                             <div className="h-14 w-14 rounded-full bg-emerald-100 text-emerald-800 font-bold text-sm flex items-center justify-center border-2 border-white shadow-sm">
-                              {currentCustomer.name.split(" ").map((n) => n[0]).join("")}
+                              {currentCustomer.name.split(" ").filter(Boolean).map((n) => n[0]).join("").slice(0, 2).toUpperCase()}
                             </div>
                           )}
                           <div className="absolute -bottom-0.5 -right-0.5 h-4 w-4 bg-emerald-500 rounded-full border-2 border-white flex items-center justify-center">
@@ -9316,22 +9405,22 @@ export default function PrajnaaMasterCrmApp() {
                           </span>
                         )}
 
-                        <div className="w-full mt-4 pt-3 border-t border-neutral-200/70 space-y-2 text-left text-xs">
-                          <div className="flex items-center justify-between">
-                            <span className="text-neutral-500">Email</span>
-                            <span className="font-medium text-neutral-800 truncate max-w-[170px]">{currentCustomer.email}</span>
+                        <div className="w-full mt-4 pt-3 border-t border-neutral-200/70 space-y-2.5 text-left text-xs">
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-neutral-500 shrink-0">Email</span>
+                            <span className="font-medium text-neutral-800 truncate min-w-0 text-right">{currentCustomer.email}</span>
                           </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-neutral-500">Location</span>
-                            <span className="font-medium text-neutral-800">{currentCustomer.location}</span>
+                          <div className="flex items-start justify-between gap-3">
+                            <span className="text-neutral-500 shrink-0">Location</span>
+                            <span className="font-medium text-neutral-800 text-right min-w-0 break-words leading-snug">{currentCustomer.location}</span>
                           </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-neutral-500">Total Orders</span>
-                            <span className="font-medium text-neutral-800">{currentCustomer.totalOrders} orders</span>
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-neutral-500 shrink-0">Total Orders</span>
+                            <span className="font-medium text-neutral-800 whitespace-nowrap">{currentCustomer.totalOrders} orders</span>
                           </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-neutral-500">Total Spent</span>
-                            <span className="font-bold text-neutral-900">₹{currentCustomer.totalSpent.toLocaleString("en-IN")}</span>
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-neutral-500 shrink-0">Total Spent</span>
+                            <span className="font-bold text-neutral-900 whitespace-nowrap">₹{currentCustomer.totalSpent.toLocaleString("en-IN")}</span>
                           </div>
                         </div>
 
@@ -9515,21 +9604,21 @@ export default function PrajnaaMasterCrmApp() {
 
         {/* SCREEN 2: DASHBOARD VIEW (Admin only) */}
         {activeNav === "dashboard" && userPermissions.allowedTabs.includes("dashboard") && (
-          <div className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-4 sm:space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="text-lg sm:text-xl font-bold text-neutral-900">Good Morning, {currentUser.name}! 👋</h2>
-                <p className="text-xs text-neutral-500 mt-0.5">
+          <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-2.5 sm:p-6 space-y-4 sm:space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+              <div className="min-w-0">
+                <h2 className="text-base min-[320px]:text-lg sm:text-xl font-bold text-neutral-900 break-words">Good Morning, {currentUser.name}! 👋</h2>
+                <p className="text-xs text-neutral-500 mt-0.5 break-words">
                   Here's what's happening with your Himalayan produce orders, revenue, and WhatsApp operations today.
                 </p>
               </div>
 
-              <div className="flex items-center gap-1 p-1 bg-white border border-neutral-200/80 rounded-xl text-xs font-semibold shadow-2xs self-start sm:self-auto overflow-x-auto no-scrollbar">
+              <div className="flex items-center gap-1 p-1 bg-white border border-neutral-200/80 rounded-xl text-xs font-semibold shadow-2xs w-full sm:w-auto max-w-full overflow-x-auto no-scrollbar">
                 {(["7d", "30d", "quarter"] as const).map((t) => (
                   <button
                     key={t}
                     onClick={() => setGraphTimeframe(t)}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg transition cursor-pointer capitalize text-[11px] sm:text-xs whitespace-nowrap ${
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg transition cursor-pointer capitalize text-[11px] sm:text-xs whitespace-nowrap shrink-0 ${
                       graphTimeframe === t ? "bg-emerald-600 text-white font-bold" : "text-neutral-500 hover:text-neutral-900"
                     }`}
                   >
@@ -9540,106 +9629,106 @@ export default function PrajnaaMasterCrmApp() {
             </div>
 
             {/* Row of 6 High-Impact Metric Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
-              <div className="bg-gradient-to-br from-[#0E382B] to-[#164E3A] text-white p-4 rounded-2xl shadow-md space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-emerald-200">Total Revenue</span>
-                  <div className="h-6 w-6 rounded-lg bg-white/10 flex items-center justify-center text-amber-300">
+            <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
+              <div className="bg-gradient-to-br from-[#0E382B] to-[#164E3A] text-white p-3 sm:p-4 rounded-2xl shadow-md space-y-1 min-w-0 overflow-hidden">
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <span className="text-[11px] font-medium text-emerald-200 truncate min-w-0">Total Revenue</span>
+                  <div className="h-6 w-6 rounded-lg bg-white/10 hidden min-[180px]:flex items-center justify-center text-amber-300 shrink-0">
                     <DollarSign className="h-3.5 w-3.5" />
                   </div>
                 </div>
-                <h4 className="text-2xl font-extrabold tracking-tight">
+                <h4 className="text-base min-[320px]:text-lg sm:text-xl xl:text-2xl font-extrabold tracking-tight text-white truncate">
                   ₹{activeTimeframeData.metrics.revenue.toLocaleString("en-IN")}
                 </h4>
-                <div className="flex items-center gap-1.5 text-[10px] text-emerald-200/90 pt-0.5">
-                  <span className="font-bold text-amber-300 flex items-center gap-0.5">
-                    <TrendingUp className="h-3 w-3" /> {activeTimeframeData.metrics.revenueGrowth}
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-emerald-200/90 pt-0.5 min-w-0">
+                  <span className="font-bold text-amber-300 flex items-center gap-0.5 sm:whitespace-nowrap">
+                    <TrendingUp className="h-3 w-3 shrink-0" /> {activeTimeframeData.metrics.revenueGrowth}
                   </span>
-                  <span>verified sales</span>
+                  <span className="sm:whitespace-nowrap">verified sales</span>
                 </div>
               </div>
 
-              <div className={`p-4 rounded-2xl border shadow-2xs hover:shadow-xs transition flex flex-col justify-between ${themeStyles.cardBg}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-neutral-500">Total Orders</span>
-                  <div className="h-6 w-6 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
+              <div className={`p-3 sm:p-4 rounded-2xl border shadow-2xs hover:shadow-xs transition flex flex-col justify-between min-w-0 overflow-hidden ${themeStyles.cardBg}`}>
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <span className="text-[11px] font-medium text-neutral-500 truncate min-w-0">Total Orders</span>
+                  <div className="h-6 w-6 rounded-lg bg-amber-50 text-amber-700 hidden min-[180px]:flex items-center justify-center shrink-0">
                     <ShoppingBag className="h-3.5 w-3.5" />
                   </div>
                 </div>
-                <h4 className="text-xl font-extrabold text-neutral-900 dark:text-white">
+                <h4 className="text-base min-[320px]:text-lg sm:text-xl font-extrabold text-neutral-900 dark:text-white truncate">
                   {activeTimeframeData.metrics.orders}
                 </h4>
-                <span className="text-[10px] text-emerald-600 font-bold">{activeTimeframeData.metrics.ordersGrowth}</span>
+                <span className="text-[10px] text-emerald-600 font-bold truncate">{activeTimeframeData.metrics.ordersGrowth}</span>
               </div>
 
-              <div className={`p-4 rounded-2xl border shadow-2xs hover:shadow-xs transition flex flex-col justify-between ${themeStyles.cardBg}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-neutral-500">Pending UPI</span>
-                  <div className="h-6 w-6 rounded-lg bg-orange-50 text-orange-700 flex items-center justify-center">
+              <div className={`p-3 sm:p-4 rounded-2xl border shadow-2xs hover:shadow-xs transition flex flex-col justify-between min-w-0 overflow-hidden ${themeStyles.cardBg}`}>
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <span className="text-[11px] font-medium text-neutral-500 truncate min-w-0">Pending UPI</span>
+                  <div className="h-6 w-6 rounded-lg bg-orange-50 text-orange-700 hidden min-[180px]:flex items-center justify-center shrink-0">
                     <QrCode className="h-3.5 w-3.5" />
                   </div>
                 </div>
-                <h4 className="text-xl font-extrabold text-neutral-900 dark:text-white">{activeTimeframeData.metrics.pendingUpi}</h4>
-                <span className="text-[10px] text-orange-700 font-bold">{activeTimeframeData.metrics.pendingUpiDue}</span>
+                <h4 className="text-base min-[320px]:text-lg sm:text-xl font-extrabold text-neutral-900 dark:text-white truncate">{activeTimeframeData.metrics.pendingUpi}</h4>
+                <span className="text-[10px] text-orange-700 font-bold truncate">{activeTimeframeData.metrics.pendingUpiDue}</span>
               </div>
 
-              <div className={`p-4 rounded-2xl border shadow-2xs hover:shadow-xs transition flex flex-col justify-between ${themeStyles.cardBg}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-neutral-500">Processing</span>
-                  <div className="h-6 w-6 rounded-lg bg-sky-50 text-sky-700 flex items-center justify-center">
+              <div className={`p-3 sm:p-4 rounded-2xl border shadow-2xs hover:shadow-xs transition flex flex-col justify-between min-w-0 overflow-hidden ${themeStyles.cardBg}`}>
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <span className="text-[11px] font-medium text-neutral-500 truncate min-w-0">Processing</span>
+                  <div className="h-6 w-6 rounded-lg bg-sky-50 text-sky-700 hidden min-[180px]:flex items-center justify-center shrink-0">
                     <Package className="h-3.5 w-3.5" />
                   </div>
                 </div>
-                <h4 className="text-xl font-extrabold text-neutral-900 dark:text-white">{activeTimeframeData.metrics.processing}</h4>
-                <span className="text-[10px] text-sky-700 font-bold">{activeTimeframeData.metrics.processingNote}</span>
+                <h4 className="text-base min-[320px]:text-lg sm:text-xl font-extrabold text-neutral-900 dark:text-white truncate">{activeTimeframeData.metrics.processing}</h4>
+                <span className="text-[10px] text-sky-700 font-bold truncate">{activeTimeframeData.metrics.processingNote}</span>
               </div>
 
-              <div className={`p-4 rounded-2xl border shadow-2xs hover:shadow-xs transition flex flex-col justify-between ${themeStyles.cardBg}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-neutral-500">Shipped</span>
-                  <div className="h-6 w-6 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center">
+              <div className={`p-3 sm:p-4 rounded-2xl border shadow-2xs hover:shadow-xs transition flex flex-col justify-between min-w-0 overflow-hidden ${themeStyles.cardBg}`}>
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <span className="text-[11px] font-medium text-neutral-500 truncate min-w-0">Shipped</span>
+                  <div className="h-6 w-6 rounded-lg bg-indigo-50 text-indigo-700 hidden min-[180px]:flex items-center justify-center shrink-0">
                     <Truck className="h-3.5 w-3.5" />
                   </div>
                 </div>
-                <h4 className="text-xl font-extrabold text-neutral-900 dark:text-white">{activeTimeframeData.metrics.shipped}</h4>
-                <span className="text-[10px] text-indigo-700 font-bold">{activeTimeframeData.metrics.shippedNote}</span>
+                <h4 className="text-base min-[320px]:text-lg sm:text-xl font-extrabold text-neutral-900 dark:text-white truncate">{activeTimeframeData.metrics.shipped}</h4>
+                <span className="text-[10px] text-indigo-700 font-bold truncate">{activeTimeframeData.metrics.shippedNote}</span>
               </div>
 
-              <div className={`p-4 rounded-2xl border shadow-2xs hover:shadow-xs transition flex flex-col justify-between ${themeStyles.cardBg}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-neutral-500">Delivered</span>
-                  <div className="h-6 w-6 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
+              <div className={`p-3 sm:p-4 rounded-2xl border shadow-2xs hover:shadow-xs transition flex flex-col justify-between min-w-0 overflow-hidden ${themeStyles.cardBg}`}>
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <span className="text-[11px] font-medium text-neutral-500 truncate min-w-0">Delivered</span>
+                  <div className="h-6 w-6 rounded-lg bg-emerald-50 text-emerald-700 hidden min-[180px]:flex items-center justify-center shrink-0">
                     <CheckCircle2 className="h-3.5 w-3.5" />
                   </div>
                 </div>
-                <h4 className="text-xl font-extrabold text-neutral-900 dark:text-white">{activeTimeframeData.metrics.delivered}</h4>
-                <span className="text-[10px] text-emerald-700 font-bold">{activeTimeframeData.metrics.deliveredSatisfaction}</span>
+                <h4 className="text-base min-[320px]:text-lg sm:text-xl font-extrabold text-neutral-900 dark:text-white truncate">{activeTimeframeData.metrics.delivered}</h4>
+                <span className="text-[10px] text-emerald-700 font-bold truncate">{activeTimeframeData.metrics.deliveredSatisfaction}</span>
               </div>
             </div>
 
             {/* Interactive Order & Revenue Graph */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
-              <div className={`lg:col-span-2 p-4 sm:p-6 rounded-2xl border shadow-2xs space-y-4 ${themeStyles.cardBg}`}>
-                <div className="flex items-center justify-between border-b border-neutral-200/60 pb-3">
-                  <div>
-                    <h3 className="font-bold text-sm text-neutral-900 dark:text-white">Order & Revenue Velocity</h3>
+              <div className={`lg:col-span-2 p-4 sm:p-6 rounded-2xl border shadow-2xs space-y-4 min-w-0 ${themeStyles.cardBg}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200/60 pb-3">
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-sm text-neutral-900 dark:text-white">Order &amp; Revenue Velocity</h3>
                     <p className="text-xs text-neutral-500">
                       {activeTimeframeData.periodSubtitle}
                     </p>
                   </div>
-                  <div className="flex items-center gap-4 text-xs font-semibold">
-                    <span className="flex items-center gap-1.5 text-neutral-700 dark:text-neutral-300">
-                      <span className="h-3 w-3 rounded-sm bg-gradient-to-t from-emerald-700 to-emerald-500 shadow-xs" />
+                  <div className="flex items-center gap-3 sm:gap-4 text-xs font-semibold shrink-0">
+                    <span className="flex items-center gap-1.5 text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
+                      <span className="h-3 w-3 rounded-sm bg-gradient-to-t from-emerald-700 to-emerald-500 shadow-xs shrink-0" />
                       Revenue (₹)
                     </span>
-                    <span className="flex items-center gap-1.5 text-neutral-700 dark:text-neutral-300">
-                      <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
+                    <span className="flex items-center gap-1.5 text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
+                      <span className="h-2.5 w-2.5 rounded-full bg-amber-400 shrink-0" />
                       Orders
                     </span>
                   </div>
                 </div>
 
-                <div className="h-9 px-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-between text-xs">
+                <div className="min-h-9 py-1.5 px-3 sm:px-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
                   {hoveredBarIndex !== null && DAILY_ORDER_DATA[hoveredBarIndex] ? (
                     <div className="flex items-center gap-4">
                       <span className="font-bold text-emerald-800 dark:text-emerald-300">
@@ -10535,10 +10624,10 @@ export default function PrajnaaMasterCrmApp() {
                     deduplicateAndSanitizeCustomers(customers).map((c) => (
                     <tr key={c.id} className="hover:bg-neutral-50 transition">
                       <td className="p-3.5 font-bold text-neutral-900 flex items-center gap-2.5">
-                        <div className="h-8 w-8 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center">
-                          {c.name.split(" ").map((n) => n[0]).join("")}
+                        <div className="h-8 w-8 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+                          {c.name.split(" ").filter(Boolean).map((n) => n[0]).join("").slice(0, 2).toUpperCase()}
                         </div>
-                        <span>{c.name}</span>
+                        <span className="truncate">{c.name}</span>
                       </td>
                       <td className="p-3.5 font-mono text-neutral-600">{c.phone}</td>
                       <td className="p-3.5 text-neutral-600">{c.location}</td>
@@ -11891,7 +11980,7 @@ export default function PrajnaaMasterCrmApp() {
                                   : "bg-emerald-100 text-emerald-800 border-emerald-200"
                               }`}
                             >
-                              {member.name.split(" ").map((n) => n[0]).join("")}
+                              {member.name.split(" ").filter(Boolean).map((n) => n[0]).join("").slice(0, 2).toUpperCase()}
                             </div>
                           )}
 
@@ -12042,60 +12131,60 @@ export default function PrajnaaMasterCrmApp() {
         {/* ========================================================= */}
         {/* MOBILE BOTTOM NAVIGATION BAR                              */}
         {/* ========================================================= */}
-        <nav className="md:hidden fixed bottom-0 inset-x-0 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-neutral-200/80 dark:border-slate-800 z-30 flex items-center justify-around px-2 text-[10px] font-semibold text-neutral-500 shadow-lg">
+        <nav className="md:hidden fixed bottom-0 inset-x-0 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-neutral-200/80 dark:border-slate-800 z-30 flex items-center justify-around px-1 sm:px-2 text-[10px] font-semibold text-neutral-500 shadow-lg overflow-x-auto no-scrollbar">
           <button
             onClick={() => { setActiveNav("dashboard"); setMobileChatView("list"); }}
-            className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2.5 rounded-xl transition ${
+            className={`flex flex-col items-center justify-center gap-0.5 py-1 px-1 sm:px-2.5 rounded-xl transition whitespace-nowrap shrink-0 ${
               activeNav === "dashboard" ? "text-emerald-700 font-bold" : "hover:text-neutral-900"
             }`}
           >
-            <LayoutDashboard className="h-4 w-4" />
-            <span>Dashboard</span>
+            <LayoutDashboard className="h-4 w-4 shrink-0" />
+            <span className="hidden min-[240px]:inline">Dashboard</span>
           </button>
 
           <button
             onClick={() => { setActiveNav("inbox"); setMobileChatView("list"); }}
-            className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2.5 rounded-xl transition relative ${
+            className={`flex flex-col items-center justify-center gap-0.5 py-1 px-1 sm:px-2.5 rounded-xl transition relative whitespace-nowrap shrink-0 ${
               activeNav === "inbox" ? "text-emerald-700 font-bold" : "hover:text-neutral-900"
             }`}
           >
             <div className="relative">
-              <MessageSquare className="h-4 w-4" />
+              <MessageSquare className="h-4 w-4 shrink-0" />
               {totalUnreadCount > 0 && (
                 <span className="absolute -top-1 -right-2 bg-rose-500 text-white text-[8px] font-bold px-1 rounded-full">
                   {totalUnreadCount}
                 </span>
               )}
             </div>
-            <span>Inbox</span>
+            <span className="hidden min-[240px]:inline">Inbox</span>
           </button>
 
           <button
             onClick={() => { setActiveNav("orders"); setMobileChatView("list"); }}
-            className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2.5 rounded-xl transition ${
+            className={`flex flex-col items-center justify-center gap-0.5 py-1 px-1 sm:px-2.5 rounded-xl transition whitespace-nowrap shrink-0 ${
               activeNav === "orders" || activeNav === "order_details" ? "text-emerald-700 font-bold" : "hover:text-neutral-900"
             }`}
           >
-            <ShoppingBag className="h-4 w-4" />
-            <span>Orders</span>
+            <ShoppingBag className="h-4 w-4 shrink-0" />
+            <span className="hidden min-[240px]:inline">Orders</span>
           </button>
 
           <button
             onClick={() => { setActiveNav("shipments"); setMobileChatView("list"); }}
-            className={`flex flex-col items-center justify-center gap-0.5 py-1 px-2.5 rounded-xl transition ${
+            className={`flex flex-col items-center justify-center gap-0.5 py-1 px-1 sm:px-2.5 rounded-xl transition whitespace-nowrap shrink-0 ${
               activeNav === "shipments" ? "text-emerald-700 font-bold" : "hover:text-neutral-900"
             }`}
           >
-            <Truck className="h-4 w-4" />
-            <span>Shipments</span>
+            <Truck className="h-4 w-4 shrink-0" />
+            <span className="hidden min-[240px]:inline">Shipments</span>
           </button>
 
           <button
             onClick={() => setMobileMenuOpen(true)}
-            className="flex flex-col items-center justify-center gap-0.5 py-1 px-2.5 rounded-xl hover:text-neutral-900 transition"
+            className="flex flex-col items-center justify-center gap-0.5 py-1 px-1 sm:px-2.5 rounded-xl hover:text-neutral-900 transition whitespace-nowrap shrink-0"
           >
-            <Menu className="h-4 w-4" />
-            <span>Menu</span>
+            <Menu className="h-4 w-4 shrink-0" />
+            <span className="hidden min-[240px]:inline">Menu</span>
           </button>
         </nav>
       </main>
