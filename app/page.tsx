@@ -2235,10 +2235,17 @@ export default function PrajnaaMasterCrmApp() {
                       time: formatShortActivityTime(confTs),
                       status: "sent",
                       isAutomated: true,
+                      timestampMs: confTs,
                     };
+                    const updatedMsgs = [...existingMsgs, newConfMsg].sort((a: any, b: any) => {
+                      const ta = typeof a.timestampMs === "number" ? a.timestampMs : 0;
+                      const tb = typeof b.timestampMs === "number" ? b.timestampMs : 0;
+                      if (ta !== tb) return ta - tb;
+                      return String(a.id || "").localeCompare(String(b.id || ""));
+                    });
                     return {
                       ...prevMap,
-                      [targetCustId]: [...existingMsgs, newConfMsg],
+                      [targetCustId]: updatedMsgs,
                     };
                   });
                 }
@@ -3339,6 +3346,12 @@ export default function PrajnaaMasterCrmApp() {
         }
       }
     }
+    merged.sort((a: any, b: any) => {
+      const ta = typeof a.timestampMs === "number" ? a.timestampMs : 0;
+      const tb = typeof b.timestampMs === "number" ? b.timestampMs : 0;
+      if (ta !== tb) return ta - tb;
+      return String(a.id || "").localeCompare(String(b.id || ""));
+    });
     return merged;
   }, [selectedCustomerId, currentCustomer, messagesMap]);
 

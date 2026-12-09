@@ -1017,7 +1017,7 @@ export interface DetectedQuestions {
 export function detectAllQuestionsInMessage(text: string, session: WhatsAppShoppingSession): DetectedQuestions {
   const q = normalizeInputText(text);
 
-  const isGreeting = /^(?:hi|hello|hey|namaste|pranam|ram ram|radhe radhe)$/i.test(text.trim());
+  const isGreeting = /^(?:hi+|hello+|helo+|hlo+|hey+|namaste+|namaskar|pranam|ram ram|radhe radhe)[!.\s🙏]*$/i.test(text.trim());
 
   const isFarewell =
     /^(?:bye|goodbye|alvida|good night|shubh ratri|bye bye|see you|thanks bye|dhanyawad bye)$/i.test(
