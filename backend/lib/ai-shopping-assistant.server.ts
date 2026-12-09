@@ -2898,6 +2898,23 @@ export async function processAiShoppingAssistantMessage(
   session.lastActionSucceeded = true;
   updateShoppingSession(cleanPhone, session);
 
+  try {
+    saveStoredNotification({
+      id: `notif_unclear_${Date.now()}`,
+      eventKey: `ai_unclear:${params.messageId}`,
+      type: "ai_unclear_intent",
+      category: "system",
+      title: "AI Could Not Understand Intent",
+      message: `${session.customerName || "Customer"} sent a message that needs review: "${rawText.slice(0, 90)}"`,
+      actionLabel: "Open Inbox",
+      targetTab: "inbox",
+      customerName: session.customerName,
+      customerPhone: cleanPhone,
+      read: false,
+      createdAt: new Date().toISOString(),
+    });
+  } catch {}
+
   return {
     replyText: validatedFallback.sanitized,
     shouldSend: validatedFallback.ok,

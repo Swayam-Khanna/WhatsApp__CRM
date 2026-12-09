@@ -1,23 +1,75 @@
 "use client";
 
 import React, { useState } from "react";
-import { Copy, RefreshCw } from "lucide-react";
+import { Bell, Copy, RefreshCw, ShieldAlert, Volume2, VolumeX } from "lucide-react";
 import { toast } from "sonner";
+
+export interface ClientNotificationPrefs {
+  desktopEnabled: boolean;
+  soundEnabled: boolean;
+  scope: "all" | "assigned_only";
+  categories: {
+    messages: boolean;
+    orders: boolean;
+    payments: boolean;
+    shipping: boolean;
+    leads: boolean;
+    system: boolean;
+  };
+}
 
 interface SettingsViewProps {
   currentTheme: string;
   handleLogout: () => void;
+  notificationPrefs?: ClientNotificationPrefs;
+  desktopPermission?: NotificationPermission | "unsupported";
+  onToggleDesktopNotifications?: (enable: boolean) => void;
+  onUpdateNotificationPrefs?: (updates: Partial<ClientNotificationPrefs>) => void;
+  onTestDesktopNotification?: () => void;
+  userRole?: string;
 }
 
-export default function SettingsView({ currentTheme, handleLogout }: SettingsViewProps) {
+export default function SettingsView({
+  currentTheme,
+  handleLogout,
+  notificationPrefs,
+  desktopPermission = "default",
+  onToggleDesktopNotifications,
+  onUpdateNotificationPrefs,
+  onTestDesktopNotification,
+  userRole,
+}: SettingsViewProps) {
   const [isTestingWebhook, setIsTestingWebhook] = useState(false);
+
+  const prefs: ClientNotificationPrefs = notificationPrefs || {
+    desktopEnabled: false,
+    soundEnabled: true,
+    scope: "all",
+    categories: {
+      messages: true,
+      orders: true,
+      payments: true,
+      shipping: true,
+      leads: true,
+      system: true,
+    },
+  };
+
+  const categoryRows: Array<{ key: keyof ClientNotificationPrefs["categories"]; label: string; desc: string }> = [
+    { key: "messages", label: "WhatsApp Inbox & Handover", desc: "Incoming customer messages, attachments, and human handover requests" },
+    { key: "orders", label: "Orders", desc: "New orders, confirmations, cancellations, and status updates" },
+    { key: "payments", label: "Payments", desc: "Verified payments, failed payments, and manual review alerts" },
+    { key: "shipping", label: "Shipping & Delivery", desc: "Shipments created, tracking updates, delivered, and delivery failures" },
+    { key: "leads", label: "Leads & Customers", desc: "New leads, assignments, and follow-up reminders" },
+    { key: "system", label: "AI & Delivery Alerts", desc: "WhatsApp message delivery failures, AI fallbacks, and webhook errors" },
+  ];
 
   return (
     <div className="flex-1 overflow-y-auto p-3 sm:p-6 space-y-4 sm:space-y-6 animate-in fade-in duration-150">
       <div>
         <h2 className="text-lg sm:text-xl font-bold text-neutral-900 dark:text-white">CRM &amp; WhatsApp Settings</h2>
         <p className="text-xs text-neutral-500 mt-0.5">
-          Manage official WhatsApp Business API configuration, Meta webhooks, payment credentials, and shipping dispatch hubs.
+          Manage official WhatsApp Business API configuration, Meta webhooks, payment credentials, and desktop notifications.
         </p>
       </div>
 
@@ -188,6 +240,159 @@ export default function SettingsView({ currentTheme, handleLogout }: SettingsVie
                 Sign Out of Session
               </button>
             </div>
+          </div>
+        </div>
+
+        {/* Card 3: Desktop & In-App Notification Preferences */}
+        <div className="md:col-span-2 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-neutral-200 dark:border-slate-800 shadow-2xs space-y-4 text-neutral-900 dark:text-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 dark:border-slate-800 pb-3">
+            <div className="flex items-center gap-2">
+              <div className="h-8 w-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                <Bell className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm">Desktop &amp; Alert Notifications</h3>
+                <p className="text-[11px] text-neutral-500">
+                  Real-time browser alerts when the CRM tab is in the background, plus sound and category filters.
+                </p>
+              </div>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+                desktopPermission === "granted"
+                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                  : desktopPermission === "denied"
+                  ? "bg-rose-50 text-rose-800 border-rose-200"
+                  : desktopPermission === "unsupported"
+                  ? "bg-neutral-100 text-neutral-600 border-neutral-200"
+                  : "bg-amber-50 text-amber-800 border-amber-200"
+              }`}
+            >
+              Browser Permission:{" "}
+              {desktopPermission === "granted"
+                ? "Granted"
+                : desktopPermission === "denied"
+                ? "Blocked in Browser"
+                : desktopPermission === "unsupported"
+                ? "Not Supported"
+                : "Not Enabled"}
+            </span>
+          </div>
+
+          {desktopPermission === "denied" && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+              <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Desktop notifications are blocked in your browser settings.</p>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  In-app notifications and unread counters will continue working automatically. To enable desktop popups, allow notifications for this site in your browser address bar.
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="p-3 rounded-xl border border-neutral-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <p className="font-bold">Desktop Browser Alerts</p>
+                <p className="text-[11px] text-neutral-500">Show native OS notifications while browser is running</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onToggleDesktopNotifications?.(!prefs.desktopEnabled)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer shrink-0 ${
+                  prefs.desktopEnabled && desktopPermission === "granted"
+                    ? "bg-emerald-600 text-white"
+                    : "bg-neutral-100 text-neutral-700 hover:bg-neutral-200"
+                }`}
+              >
+                {prefs.desktopEnabled && desktopPermission === "granted" ? "Enabled" : "Enable"}
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl border border-neutral-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                {prefs.soundEnabled ? (
+                  <Volume2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <VolumeX className="h-4 w-4 text-neutral-400 shrink-0" />
+                )}
+                <div>
+                  <p className="font-bold">Notification Sound</p>
+                  <p className="text-[11px] text-neutral-500">Play subtle chime for new events</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onUpdateNotificationPrefs?.({ soundEnabled: !prefs.soundEnabled })}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer shrink-0 ${
+                  prefs.soundEnabled ? "bg-emerald-600 text-white" : "bg-neutral-100 text-neutral-700 hover:bg-neutral-200"
+                }`}
+              >
+                {prefs.soundEnabled ? "On" : "Muted"}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-neutral-500">Event Categories</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {categoryRows.map((row) => {
+                const enabled = prefs.categories[row.key] !== false;
+                return (
+                  <label
+                    key={row.key}
+                    className="p-2.5 rounded-xl border border-neutral-200/80 dark:border-slate-800 flex items-start justify-between gap-2 cursor-pointer hover:bg-neutral-50/70 dark:hover:bg-slate-800/50"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold">{row.label}</p>
+                      <p className="text-[10px] text-neutral-500 leading-snug">{row.desc}</p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      onChange={(e) =>
+                        onUpdateNotificationPrefs?.({
+                          categories: {
+                            ...prefs.categories,
+                            [row.key]: e.target.checked,
+                          },
+                        })
+                      }
+                      className="mt-0.5 h-4 w-4 accent-emerald-600 cursor-pointer shrink-0"
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-neutral-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-bold text-neutral-700 dark:text-slate-300">Alert Scope ({userRole || "Admin"}):</span>
+              <select
+                value={prefs.scope}
+                onChange={(e) =>
+                  onUpdateNotificationPrefs?.({
+                    scope: e.target.value === "assigned_only" ? "assigned_only" : "all",
+                  })
+                }
+                className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
+              >
+                <option value="all">All Authorised Conversations &amp; Events</option>
+                <option value="assigned_only">Assigned to Me Only</option>
+              </select>
+            </div>
+
+            {prefs.desktopEnabled && desktopPermission === "granted" && onTestDesktopNotification && (
+              <button
+                type="button"
+                onClick={onTestDesktopNotification}
+                className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold cursor-pointer"
+              >
+                Test Desktop Notification
+              </button>
+            )}
           </div>
         </div>
       </div>

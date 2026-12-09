@@ -11,6 +11,7 @@ import {
 import { processSmartCustomerReply } from "../../../../backend/lib/smart-assistant.server.ts";
 import { evaluateWhatsAppOrderWorkflow } from "../../../../backend/lib/whatsapp-order-service.server.ts";
 import { processAiShoppingAssistantMessage } from "../../../../backend/lib/ai-shopping-assistant.server.ts";
+import { emitCrmNotification } from "../../../../backend/lib/notifications.server.ts";
 import { getDatabase } from "../../../../lib/mongodb.ts";
 import { db as pgDb, isPostgresAvailable } from "../../../../backend/db.ts";
 import { crmMessages } from "../../../../backend/schema/crm.ts";
@@ -295,6 +296,17 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
         }
       } catch (aiErr) {
         console.warn("[WhatsApp Webhook] AI Shopping Assistant evaluation note:", aiErr);
+        emitCrmNotification({
+          eventKey: `ai_err:${msg.id}`,
+          type: "ai_processing_failed",
+          category: "system",
+          title: "AI Automation Fallback",
+          message: "AI assistant encountered an error and used fallback handling.",
+          actionLabel: "Open Inbox",
+          targetTab: "inbox",
+          customerPhone: fromClean,
+          customerName: msg.customerName,
+        });
         // Fallback to legacy workflow or smart customer reply
         try {
           const orderWorkflowResult = await evaluateWhatsAppOrderWorkflow({
@@ -369,6 +381,28 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
     saveStoredMessage(inboundRecord);
     if (fromClean) resurrectContact(fromClean);
     if (toClean) resurrectContact(toClean);
+
+    // Emit idempotent real-time notification for incoming customer messages & attachments
+    if (!isOutboundFromPhone && !isAdminSender) {
+      const isMediaAttachment =
+        Boolean(msg.mediaId) ||
+        ["image", "video", "document", "audio", "voice"].includes(String(msg.type || "").toLowerCase());
+      const senderLabel = resolvedCustomerName && resolvedCustomerName !== "Customer" ? resolvedCustomerName : "Customer";
+      const safeSnippet = (msg.text || "").replace(/\s+/g, " ").trim().slice(0, 90);
+      emitCrmNotification({
+        eventKey: `wa_msg:${msg.id}`,
+        type: isMediaAttachment ? "wa_attachment_received" : "wa_message_received",
+        category: "messages",
+        title: isMediaAttachment ? "New WhatsApp Attachment" : "New WhatsApp Message",
+        message: isMediaAttachment
+          ? `${senderLabel} sent a ${String(msg.type || "file")} attachment.`
+          : `${senderLabel}: ${safeSnippet || "New message"}`,
+        actionLabel: "Open Inbox",
+        targetTab: "inbox",
+        customerName: resolvedCustomerName,
+        customerPhone: fromClean,
+      });
+    }
 
     // 2. Persist to PostgreSQL if configured & available
     if (isPostgresAvailable()) {
@@ -555,6 +589,17 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
         });
       } else {
         await markMessageReplyFailed(msg.id, sendResult?.error || "WhatsApp auto-reply dispatch failed");
+        emitCrmNotification({
+          eventKey: `wa_fail:${msg.id}`,
+          type: "wa_delivery_failed",
+          category: "system",
+          title: "Message Delivery Failed",
+          message: "A WhatsApp message could not be delivered. Please check the conversation.",
+          actionLabel: "Open Inbox",
+          targetTab: "inbox",
+          customerPhone: fromClean,
+          customerName: resolvedCustomerName,
+        });
       }
 
       if (isPostgresAvailable()) {
@@ -600,6 +645,18 @@ async function handleWebhookProcessing(messages: any[], statuses: any[], reqHost
     // Update in-memory & disk feed with accurate delivery status
     const effectiveStatus = st.status;
     updateStoredMessageStatus(st.messageId, effectiveStatus, st.error);
+
+    if (effectiveStatus === "failed") {
+      emitCrmNotification({
+        eventKey: `wa_status_fail:${st.messageId}`,
+        type: "wa_delivery_failed",
+        category: "system",
+        title: "Message Delivery Failed",
+        message: "A WhatsApp message could not be delivered. Please check the conversation.",
+        actionLabel: "Open Inbox",
+        targetTab: "inbox",
+      });
+    }
 
     // Update PostgreSQL if available
     if (isPostgresAvailable()) {

@@ -21,6 +21,23 @@ export async function POST(
 
     const updated = await LeadsService.assignLead(id, ownerId, ownerName, actorName);
 
+    if (ownerId) {
+      try {
+        const { emitCrmNotification } = await import("../../../../../backend/lib/notifications.server.ts");
+        emitCrmNotification({
+          eventKey: `lead_assigned:${id}:${ownerId}`,
+          type: "lead_assigned",
+          category: "leads",
+          title: "Lead Assigned",
+          message: `${(updated as any)?.contactName || "Lead"} assigned to ${ownerName || "Agent"}.`,
+          actionLabel: "Open Leads",
+          targetTab: "leads",
+          leadId: id,
+          assignedToUserId: ownerId,
+        });
+      } catch {}
+    }
+
     return Response.json({
       success: true,
       lead: updated,

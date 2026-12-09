@@ -476,21 +476,27 @@ export function getStoredNotifications(): any[] {
 }
 
 export function saveStoredNotification(notif: any): any {
-  if (!notif || (!notif.id && !notif.orderNumber)) return null;
+  if (!notif || (!notif.id && !notif.eventKey && !notif.orderNumber)) return null;
   notifyStoreUpdated();
   if (!globalThis.__globalCrmNotifications) {
     getStoredNotifications();
   }
   const notifs = globalThis.__globalCrmNotifications || [];
   const notifId = notif.id || `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const idx = notifs.findIndex((n) => n.id === notifId || (notif.orderNumber && n.orderNumber === notif.orderNumber));
+  const idx = notifs.findIndex(
+    (n) =>
+      n.id === notifId ||
+      (notif.eventKey && n.eventKey && n.eventKey === notif.eventKey) ||
+      (!notif.eventKey && !n.eventKey && notif.orderNumber && n.orderNumber === notif.orderNumber && n.type === notif.type)
+  );
 
+  const existing = idx >= 0 ? notifs[idx] : null;
   const normalized = {
-    ...(idx >= 0 ? notifs[idx] : {}),
+    ...(existing || {}),
     ...notif,
-    id: notifId,
-    createdAt: notif.createdAt || new Date().toISOString(),
-    read: Boolean(notif.read),
+    id: existing?.id || notifId,
+    createdAt: existing?.createdAt || notif.createdAt || new Date().toISOString(),
+    read: existing ? Boolean(existing.read) : Boolean(notif.read),
   };
 
   if (idx >= 0) {
@@ -506,6 +512,14 @@ export function saveStoredNotification(notif: any): any {
 
   globalThis.__globalCrmNotifications = notifs;
   safeWriteJSON(NOTIFICATIONS_FILE, notifs);
+
+  // Broadcast newly created notifications on the real-time SSE emitter if initialized
+  if (idx < 0 && (globalThis as any).__crmNotificationEmitter) {
+    try {
+      (globalThis as any).__crmNotificationEmitter.emit("notification", normalized);
+    } catch {}
+  }
+
   return normalized;
 }
 

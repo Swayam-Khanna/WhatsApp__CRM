@@ -82,6 +82,38 @@ export async function recordPaymentEvent(event: Omit<PaymentEventRecord, "id" | 
     }
   } catch {}
 
+  try {
+    const { emitCrmNotification } = await import("./notifications.server.ts");
+    const cleanOrd = String(event.orderNumber || "").replace(/^#/, "");
+    if (event.state === "PAYMENT_FAILED") {
+      emitCrmNotification({
+        eventKey: `payment_failed:${cleanOrd}:${event.transactionRef || rec.id}`,
+        type: "payment_failed",
+        category: "payments",
+        title: "Payment Failed",
+        message: `Payment failed for Order #${cleanOrd}${event.note ? ` (${event.note})` : ""}.`,
+        actionLabel: "View Order",
+        targetTab: "order_details",
+        orderNumber: cleanOrd,
+        customerPhone: event.customerPhone,
+        amount: event.expectedAmountInr,
+      });
+    } else if (event.state === "PAYMENT_REQUIRES_ADMIN_REVIEW") {
+      emitCrmNotification({
+        eventKey: `payment_review:${cleanOrd}:${rec.id}`,
+        type: "payment_manual_review",
+        category: "payments",
+        title: "Payment Verification Required",
+        message: `Order #${cleanOrd} payment proof submitted and requires manual admin verification.`,
+        actionLabel: "Verify Payment",
+        targetTab: "order_details",
+        orderNumber: cleanOrd,
+        customerPhone: event.customerPhone,
+        amount: event.expectedAmountInr,
+      });
+    }
+  } catch {}
+
   return rec;
 }
 
@@ -289,15 +321,21 @@ export async function verifyAndFinalizeTrustedPayment(params: {
   }
 
   try {
-    saveStoredNotification({
-      id: `notif_paid_${Date.now()}`,
+    const { emitCrmNotification } = await import("./notifications.server.ts");
+    const verifiedAmountInr = Number(params.paidAmountInr || 0);
+    const amtText = verifiedAmountInr > 0 ? `₹${verifiedAmountInr.toLocaleString("en-IN")} ` : "";
+    emitCrmNotification({
+      eventKey: `payment_verified:${cleanOrderId}`,
       type: "payment_verified",
-      title: `Payment Verified: #${cleanOrderId}`,
-      message: `${resolvedName} paid via ${params.provider} (${txId}).`,
-      phone: resolvedPhone,
+      category: "payments",
+      title: "Payment Successfully Verified",
+      message: `Payment of ${amtText}verified for Order #${cleanOrderId}.`,
+      actionLabel: "View Payment",
+      targetTab: "order_details",
+      customerName: resolvedName,
+      customerPhone: resolvedPhone,
       orderNumber: cleanOrderId,
-      read: false,
-      createdAt: new Date().toISOString(),
+      amount: verifiedAmountInr || undefined,
     });
   } catch {}
 

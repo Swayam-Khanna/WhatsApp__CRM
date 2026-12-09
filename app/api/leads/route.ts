@@ -73,6 +73,22 @@ export async function POST(req: Request) {
 
     const { lead, isExistingContact } = await LeadsService.createLead(body);
 
+    try {
+      const { emitCrmNotification } = await import("../../../backend/lib/notifications.server.ts");
+      emitCrmNotification({
+        eventKey: `lead_created:${lead.id}`,
+        type: "lead_created",
+        category: "leads",
+        title: isExistingContact ? "Lead Updated" : "New Lead Created",
+        message: `${lead.contactName || "New contact"} added to ${body.businessModel === "b2b_wholesale" ? "Wholesale" : "Retail"} pipeline.`,
+        actionLabel: "Open Leads",
+        targetTab: "leads",
+        leadId: lead.id,
+        customerName: lead.contactName,
+        assignedToUserId: (lead as any).assignedToUserId,
+      });
+    } catch {}
+
     return Response.json(
       {
         success: true,

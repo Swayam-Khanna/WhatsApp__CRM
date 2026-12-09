@@ -6,7 +6,7 @@ import LeadsModule from "@/components/leads/LeadsModule";
 import NewLeadModal from "@/components/leads/NewLeadModal";
 import OrdersView from "@/components/crm/OrdersView";
 import AnalyticsView from "@/components/crm/AnalyticsView";
-import SettingsView from "@/components/crm/SettingsView";
+import SettingsView, { type ClientNotificationPrefs } from "@/components/crm/SettingsView";
 import { SearchableProductSelect } from "@/components/common/SearchableProductSelect";
 import {
   searchProductsIntelligent,
@@ -1202,9 +1202,28 @@ export default function PrajnaaMasterCrmApp() {
   // Notification Center Dropdown State
   const [showNotificationMenu, setShowNotificationMenu] = useState<boolean>(false);
   const notificationRef = useRef<HTMLDivElement>(null);
-  const [notificationTab, setNotificationTab] = useState<"all" | "chats" | "orders">("all");
+  const [notificationTab, setNotificationTab] = useState<
+    "all" | "messages" | "orders" | "payments" | "shipping" | "leads" | "system"
+  >("all");
   const [crmNotifications, setCrmNotifications] = useState<any[]>([]);
   const [readNotifIds, setReadNotifIds] = useState<Set<string>>(() => new Set());
+  const [desktopPermission, setDesktopPermission] = useState<NotificationPermission | "unsupported">("default");
+  const [notificationPrefs, setNotificationPrefs] = useState<ClientNotificationPrefs>({
+    desktopEnabled: false,
+    soundEnabled: true,
+    scope: "all",
+    categories: {
+      messages: true,
+      orders: true,
+      payments: true,
+      shipping: true,
+      leads: true,
+      system: true,
+    },
+  });
+  const notificationPrefsRef = useRef<ClientNotificationPrefs>(notificationPrefs);
+  notificationPrefsRef.current = notificationPrefs;
+  const seenNotifEventKeysRef = useRef<Set<string>>(new Set());
 
 
   // Authentication State (MANDATORY LOGIN: Users MUST authenticate before accessing CRM)
@@ -1312,6 +1331,9 @@ export default function PrajnaaMasterCrmApp() {
   const [inputMessage, setInputMessage] = useState("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const notifiedOrdersRef = useRef<Set<string>>(new Set());
+  const prevOrderStatesRef = useRef<
+    Map<string, { paymentStatus: string; orderStatus: string; trackingNumber: string }>
+  >(new Map());
   const lastSyncedOrdersHashRef = useRef<string>("");
   const lastSyncedMessagesHashRef = useRef<string>("");
   const isSyncingOrdersRef = useRef<boolean>(false);
@@ -1390,6 +1412,7 @@ export default function PrajnaaMasterCrmApp() {
   }, []);
 
   const playOrderChime = (kind: "order" | "message" = "order") => {
+    if (!notificationPrefsRef.current.soundEnabled) return;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
@@ -2023,9 +2046,26 @@ export default function PrajnaaMasterCrmApp() {
 
           // Sync CRM Notifications
           try {
-            const notifRes = await fetch("/api/crm/notifications");
+            const uId = encodeURIComponent(currentUser?.id || "");
+            const uRole = encodeURIComponent(currentUser?.role || "Admin");
+            const notifRes = await fetch(`/api/crm/notifications?userId=${uId}&role=${uRole}`);
             const notifJson = await notifRes.json();
             if (notifJson && Array.isArray(notifJson.notifications)) {
+              const nowMs = Date.now();
+              notifJson.notifications.forEach((n: any) => {
+                const k = String(n.eventKey || n.id || "");
+                if (!k) return;
+                if (isInitialSyncRef.current) {
+                  seenNotifEventKeysRef.current.add(k);
+                } else if (!n.read && !seenNotifEventKeysRef.current.has(k)) {
+                  const createdMs = new Date(n.createdAt || 0).getTime();
+                  if (createdMs > 0 && nowMs - createdMs < 120_000) {
+                    triggerDesktopNotification(n);
+                  } else {
+                    seenNotifEventKeysRef.current.add(k);
+                  }
+                }
+              });
               setCrmNotifications(notifJson.notifications);
             }
           } catch {}
@@ -2267,6 +2307,17 @@ export default function PrajnaaMasterCrmApp() {
                     markNotifiedEventSeen(eventKey);
                     setSelectedCustomerId(targetCustId);
                     playOrderChime();
+                    triggerDesktopNotification({
+                      eventKey: `order_new:${orderIdStr}`,
+                      category: "orders",
+                      title: "New Order Received",
+                      message: `Order #${ord.orderNumber || ord.id} received. Amount: ₹${orderTotal.toLocaleString("en-IN")}.`,
+                      targetTab: "order_details",
+                      orderNumber: String(ord.orderNumber || ord.id),
+                      amount: orderTotal,
+                      skipSound: true,
+                      skipToast: true,
+                    });
                     toast.success(
                       `🌾 New WhatsApp Order #${ord.orderNumber || ord.id} from ${ord.customerName || "Customer"} (₹${orderTotal.toLocaleString("en-IN")}) received!`,
                       {
@@ -2284,6 +2335,69 @@ export default function PrajnaaMasterCrmApp() {
                   } else {
                     markNotifiedEventSeen(eventKey);
                   }
+                }
+
+                // Detect verified payment, shipping, cancellation, or delivery transitions on existing orders
+                if (orderIdStr) {
+                  const curPay = String(ord.paymentStatus || "").toLowerCase();
+                  const curStat = String(ord.orderStatus || ord.status || "").toLowerCase();
+                  const curTrk = String(ord.trackingNumber || "").trim();
+                  const prevSt = prevOrderStatesRef.current.get(orderIdStr);
+                  if (prevSt && isAuthRef.current && !isInitialSyncRef.current) {
+                    const ordLabel = String(ord.orderNumber || ord.id).replace(/^#/, "");
+                    if (prevSt.paymentStatus !== "paid" && curPay === "paid") {
+                      triggerDesktopNotification({
+                        eventKey: `payment_verified:${ordLabel}`,
+                        category: "payments",
+                        title: "Payment Successfully Verified",
+                        message: `Payment of ₹${orderTotal.toLocaleString("en-IN")} verified for Order #${ordLabel}.`,
+                        targetTab: "order_details",
+                        orderNumber: ordLabel,
+                        amount: orderTotal,
+                      });
+                    }
+                    if (prevSt.orderStatus !== "cancelled" && curStat === "cancelled") {
+                      triggerDesktopNotification({
+                        eventKey: `order_cancelled:${ordLabel}`,
+                        category: "orders",
+                        title: "Order Cancelled",
+                        message: `Order #${ordLabel} has been cancelled.`,
+                        targetTab: "order_details",
+                        orderNumber: ordLabel,
+                      });
+                    }
+                    if ((!prevSt.trackingNumber && curTrk) || (prevSt.orderStatus !== "shipped" && curStat === "shipped")) {
+                      triggerDesktopNotification({
+                        eventKey: `shipment_updated:${ordLabel}:${curTrk || "shipped"}`,
+                        category: "shipping",
+                        title: "Shipment Updated",
+                        message: curTrk
+                          ? `Order #${ordLabel} shipped (Tracking: ${curTrk}).`
+                          : `Order #${ordLabel} marked as Shipped.`,
+                        targetTab: "shipments",
+                        orderNumber: ordLabel,
+                      });
+                    }
+                    if (
+                      prevSt.orderStatus !== "delivered" &&
+                      prevSt.orderStatus !== "completed" &&
+                      (curStat === "delivered" || curStat === "completed")
+                    ) {
+                      triggerDesktopNotification({
+                        eventKey: `shipment_delivered:${ordLabel}`,
+                        category: "shipping",
+                        title: "Order Delivered",
+                        message: `Order #${ordLabel} has been delivered.`,
+                        targetTab: "shipments",
+                        orderNumber: ordLabel,
+                      });
+                    }
+                  }
+                  prevOrderStatesRef.current.set(orderIdStr, {
+                    paymentStatus: curPay,
+                    orderStatus: curStat,
+                    trackingNumber: curTrk,
+                  });
                 }
 
                 // Always sort by most recent activity so newest orders & chats stay at the top
@@ -2420,21 +2534,28 @@ export default function PrajnaaMasterCrmApp() {
               const latestTime = formatShortActivityTime(latestTs) || "Just now";
               const latestInboundTs = getLatestActiveSignalMs(custMsgs);
 
+              const latestInboundMsg = [...custMsgs]
+                .reverse()
+                .find((m) => m.direction === "inbound" || m.sender === "customer");
+              const latestInboundMsgTs = latestInboundMsg
+                ? new Date(latestInboundMsg.timestamp || latestInboundMsg.createdAt || 0).getTime() || 0
+                : 0;
+              const isRecentInboundMsg = latestInboundMsgTs > 0 && Date.now() - latestInboundMsgTs < 180_000;
+
               if (
                 cust.lastMessageText !== latest.text ||
                 (latestTs > (cust.lastActivityAt || 0)) ||
                 (latestInboundTs > (cust.lastInboundAt || 0))
               ) {
                 custsModified = true;
-                const isIncomingNew = (latest.direction === "inbound" || latest.sender === "customer") && cust.id !== selectedCustomerId;
-                const isRecentMsg = latestTs > 0 && Date.now() - latestTs < 120_000;
+                const isIncomingNew = Boolean(latestInboundMsg) && cust.id !== selectedCustomerId;
                 nextCustomers[idx] = {
                   ...cust,
                   lastMessageText: latest.text,
                   lastMessageTime: latestTime,
                   lastActivityAt: Math.max(cust.lastActivityAt || 0, latestTs),
                   lastInboundAt: Math.max(cust.lastInboundAt || 0, latestInboundTs),
-                  unreadCount: isIncomingNew && isRecentMsg ? (cust.unreadCount || 0) + 1 : (cust.id === selectedCustomerId ? 0 : cust.unreadCount),
+                  unreadCount: isIncomingNew && isRecentInboundMsg ? (cust.unreadCount || 0) + 1 : (cust.id === selectedCustomerId ? 0 : cust.unreadCount),
                 };
 
                 // Propagate customer name update if detected
@@ -2445,21 +2566,33 @@ export default function PrajnaaMasterCrmApp() {
                   nextCustomers[idx].name = namedMsg.customerName;
                 }
 
-                // Toast notification ONLY for genuinely new incoming WhatsApp messages (< 2 min old)
-                const msgEventKey = latest.id ? `msg_${latest.id}` : "";
+                // Desktop + Toast notification for EVERY genuinely new incoming customer WhatsApp message (even if AI already auto-replied or chat is selected)
+                const inboundMsgId = latestInboundMsg?.id;
+                const msgEventKey = inboundMsgId ? `msg_${inboundMsgId}` : "";
                 if (
                   isAuthRef.current &&
                   !isInitialSyncRef.current &&
-                  isIncomingNew &&
-                  isRecentMsg &&
-                  latest.id &&
-                  !notifiedMessageIdsRef.current.has(latest.id) &&
+                  latestInboundMsg &&
+                  isRecentInboundMsg &&
+                  inboundMsgId &&
+                  !notifiedMessageIdsRef.current.has(inboundMsgId) &&
                   !hasSeenNotifiedEvent(msgEventKey)
                 ) {
-                  notifiedMessageIdsRef.current.add(latest.id);
+                  notifiedMessageIdsRef.current.add(inboundMsgId);
                   markNotifiedEventSeen(msgEventKey);
                   playOrderChime("message");
-                  toast.info(`💬 New WhatsApp message from ${nextCustomers[idx].name}: "${(latest.text || '').slice(0, 45)}..."`, {
+                  triggerDesktopNotification({
+                    eventKey: `wa_msg:${inboundMsgId}`,
+                    category: "messages",
+                    title: "New WhatsApp Message",
+                    message: `${nextCustomers[idx].name}: ${(latestInboundMsg.text || "New message").slice(0, 80)}`,
+                    targetTab: "inbox",
+                    customerPhone: cust.phone,
+                    customerName: nextCustomers[idx].name,
+                    skipSound: true,
+                    skipToast: true,
+                  });
+                  toast.info(`💬 New WhatsApp message from ${nextCustomers[idx].name}: "${(latestInboundMsg.text || "").slice(0, 45)}..."`, {
                     action: {
                       label: "Reply",
                       onClick: () => {
@@ -2547,20 +2680,38 @@ export default function PrajnaaMasterCrmApp() {
               nextCustomers.unshift(newCust);
               custsModified = true;
 
-              const msgEventKey = latest.id ? `msg_${latest.id}` : "";
-              const isInboundNewContact = latest.direction === "inbound" || latest.sender === "customer";
+              const latestInboundMsg = [...msgs]
+                .reverse()
+                .find((m) => m.direction === "inbound" || m.sender === "customer");
+              const latestInboundMsgTs = latestInboundMsg
+                ? new Date(latestInboundMsg.timestamp || latestInboundMsg.createdAt || 0).getTime() || 0
+                : 0;
+              const isRecentInboundNewContact = latestInboundMsgTs > 0 && Date.now() - latestInboundMsgTs < 180_000;
+              const inboundNewId = latestInboundMsg?.id;
+              const msgEventKey = inboundNewId ? `msg_${inboundNewId}` : "";
               if (
                 isAuthRef.current &&
                 !isInitialSyncRef.current &&
-                isRecentMsg &&
-                isInboundNewContact &&
-                latest.id &&
-                !notifiedMessageIdsRef.current.has(latest.id) &&
+                isRecentInboundNewContact &&
+                latestInboundMsg &&
+                inboundNewId &&
+                !notifiedMessageIdsRef.current.has(inboundNewId) &&
                 !hasSeenNotifiedEvent(msgEventKey)
               ) {
-                notifiedMessageIdsRef.current.add(latest.id);
+                notifiedMessageIdsRef.current.add(inboundNewId);
                 markNotifiedEventSeen(msgEventKey);
                 playOrderChime("message");
+                triggerDesktopNotification({
+                  eventKey: `wa_msg:${inboundNewId}`,
+                  category: "messages",
+                  title: "New WhatsApp Message",
+                  message: `${contactName}: ${(latestInboundMsg.text || "New customer inquiry").slice(0, 80)}`,
+                  targetTab: "inbox",
+                  customerPhone: formattedPhone,
+                  customerName: contactName,
+                  skipSound: true,
+                  skipToast: true,
+                });
                 toast.info(`💬 New customer inquiry from ${contactName}!`, {
                   action: {
                     label: "View Chat",
@@ -5210,6 +5361,234 @@ export default function PrajnaaMasterCrmApp() {
     );
   }, [totalUnreadChatCount, newWhatsAppOrderNotifications.length, pendingPaymentNotifications, pendingDispatchNotifications]);
 
+  const openNotificationTarget = (notif: any) => {
+    const key = String(notif.id || notif.eventKey || notif.orderNumber || "").replace("#", "");
+    if (key) {
+      setReadNotifIds((prev) => new Set([...prev, key, `#${key}`, notif.id].filter(Boolean)));
+      fetch("/api/crm/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "mark_read",
+          notificationId: notif.id || notif.eventKey || key,
+          userId: currentUser?.id,
+        }),
+      }).catch(() => {});
+    }
+
+    const tab = notif.targetTab || (notif.category === "messages" ? "inbox" : notif.category === "shipping" ? "shipments" : notif.category === "leads" ? "leads" : "orders");
+    if (tab === "inbox") {
+      if (notif.customerPhone) {
+        const clean = String(notif.customerPhone).replace(/\D/g, "").slice(-10);
+        const matched = customers.find((c) => String(c.phone || "").replace(/\D/g, "").slice(-10) === clean);
+        if (matched) {
+          setSelectedCustomerId(matched.id);
+          setMobileChatView("chat");
+        }
+      }
+      setActiveNav("inbox");
+    } else if (tab === "order_details" || notif.orderNumber) {
+      const num = String(notif.orderNumber || "").replace("#", "");
+      const matchingOrder =
+        notif.orderRef ||
+        unifiedOrders.find((o) => String(o.orderNumber || o.id || "").replace("#", "") === num);
+      if (matchingOrder) {
+        setSelectedOrderForView(matchingOrder);
+        setActiveNav("order_details");
+      } else {
+        setActiveNav("orders");
+      }
+    } else if (tab === "shipments") {
+      setActiveNav("shipments");
+    } else if (tab === "leads") {
+      setActiveNav("leads");
+    } else if (tab === "settings") {
+      setActiveNav("settings");
+    } else {
+      setActiveNav("orders");
+    }
+    setShowNotificationMenu(false);
+  };
+
+  const triggerDesktopNotification = (notif: any) => {
+    if (typeof window === "undefined") return;
+    const prefs = notificationPrefsRef.current;
+    const cat = (notif.category || "system") as keyof ClientNotificationPrefs["categories"];
+    if (!notif.forceDesktop && prefs.categories && prefs.categories[cat] === false) return;
+
+    const dedupeKey = String(notif.eventKey || notif.id || "");
+    if (!notif.forceDesktop && dedupeKey && seenNotifEventKeysRef.current.has(dedupeKey)) return;
+    if (dedupeKey) seenNotifEventKeysRef.current.add(dedupeKey);
+
+    if (prefs.soundEnabled && !notif.skipSound) {
+      playOrderChime(cat === "orders" || cat === "payments" ? "order" : "message");
+    }
+
+    const canShowNative =
+      (prefs.desktopEnabled || Boolean(notif.forceDesktop)) &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted";
+
+    if (canShowNative) {
+      try {
+        const iconUrl = `${window.location.origin}/prajnaa-logo.png`;
+        const nativeNotif = new Notification(notif.title || "Prajnaa Market CRM", {
+          body: notif.message || "New CRM activity",
+          icon: iconUrl,
+          tag: dedupeKey || undefined,
+        });
+        nativeNotif.onerror = () => {
+          toast.error("Browser blocked or failed to display the OS notification. Check browser/Windows notification settings.");
+        };
+        nativeNotif.onclick = () => {
+          try {
+            window.focus();
+            openNotificationTarget(notif);
+            nativeNotif.close();
+          } catch {}
+        };
+        if (notif.forceDesktop) {
+          toast.success("Test notification dispatched to your browser/OS!", {
+            description: "If no banner popped up, check Windows Settings → System → Notifications (enable Chrome/Edge & turn off Do Not Disturb).",
+          });
+        }
+      } catch (err: any) {
+        toast.error(`Desktop notification error: ${err?.message || "Blocked by browser"}`);
+      }
+    } else if (!notif.skipToast) {
+      // In-app fallback toast when desktop notifications are disabled/denied/unsupported
+      toast(notif.title || "CRM Notification", {
+        description: notif.message,
+      });
+    }
+  };
+
+  const handleToggleDesktopNotifications = async (enable: boolean) => {
+    if (typeof window === "undefined" || typeof Notification === "undefined") {
+      setDesktopPermission("unsupported");
+      toast.error("Desktop browser notifications are not supported in this browser. In-app alerts remain active.");
+      return;
+    }
+
+    let perm = Notification.permission;
+    if (enable && perm === "default") {
+      try {
+        perm = await Notification.requestPermission();
+      } catch {}
+    }
+    setDesktopPermission(perm);
+
+    if (enable && perm === "denied") {
+      toast.error("Desktop notifications are blocked in browser settings. Using in-app notifications instead.");
+      return;
+    }
+
+    const nextEnabled = enable && perm === "granted";
+    await handleUpdateNotificationPrefs({ desktopEnabled: nextEnabled });
+    if (nextEnabled) {
+      toast.success("Desktop notifications enabled!");
+    }
+  };
+
+  const handleUpdateNotificationPrefs = async (updates: Partial<ClientNotificationPrefs>) => {
+    const next: ClientNotificationPrefs = {
+      ...notificationPrefsRef.current,
+      ...updates,
+      categories: {
+        ...notificationPrefsRef.current.categories,
+        ...(updates.categories || {}),
+      },
+    };
+    setNotificationPrefs(next);
+    if (!currentUser?.id) return;
+    try {
+      await fetch("/api/crm/notifications/preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: currentUser.id,
+          role: currentUser.role,
+          ...next,
+        }),
+      });
+    } catch {}
+  };
+
+  // Load user notification preferences & connect real-time SSE stream per authenticated user
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      if (typeof Notification === "undefined") {
+        setDesktopPermission("unsupported");
+      } else {
+        setDesktopPermission(Notification.permission);
+      }
+    }
+
+    if (!isAuthenticated || !currentUser?.id) {
+      seenNotifEventKeysRef.current.clear();
+      return;
+    }
+
+    let cancelled = false;
+    const uId = encodeURIComponent(currentUser.id);
+    const uRole = encodeURIComponent(currentUser.role || "Admin");
+
+    fetch(`/api/crm/notifications/preferences?userId=${uId}&role=${uRole}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (!cancelled && data?.success && data.preferences) {
+          setNotificationPrefs({
+            desktopEnabled: Boolean(data.preferences.desktopEnabled),
+            soundEnabled: data.preferences.soundEnabled !== false,
+            scope: data.preferences.scope === "assigned_only" ? "assigned_only" : "all",
+            categories: {
+              messages: data.preferences.categories?.messages !== false,
+              orders: data.preferences.categories?.orders !== false,
+              payments: data.preferences.categories?.payments !== false,
+              shipping: data.preferences.categories?.shipping !== false,
+              leads: data.preferences.categories?.leads !== false,
+              system: data.preferences.categories?.system !== false,
+            },
+          });
+        }
+      })
+      .catch(() => {});
+
+    fetch(`/api/crm/notifications?userId=${uId}&role=${uRole}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.notifications)) {
+          data.notifications.forEach((n: any) => {
+            const k = String(n.eventKey || n.id || "");
+            if (k) seenNotifEventKeysRef.current.add(k);
+          });
+          setCrmNotifications(data.notifications);
+        }
+      })
+      .catch(() => {});
+
+    const es = new EventSource(`/api/crm/notifications/stream?userId=${uId}&role=${uRole}`);
+    es.onmessage = (evt) => {
+      try {
+        const parsed = JSON.parse(evt.data);
+        if (parsed?.type === "notification" && parsed.notification) {
+          const incoming = parsed.notification;
+          setCrmNotifications((prev) => {
+            const key = incoming.eventKey || incoming.id;
+            if (prev.some((p) => (p.eventKey || p.id) === key)) return prev;
+            return [incoming, ...prev].slice(0, 200);
+          });
+          triggerDesktopNotification(incoming);
+        }
+      } catch {}
+    };
+
+    return () => {
+      cancelled = true;
+      es.close();
+    };
+  }, [isAuthenticated, currentUser?.id, currentUser?.role]);
+
   const handleMarkAllNotificationsRead = () => {
     setCustomers((prev) =>
       prev.map((c) => ({
@@ -5221,12 +5600,23 @@ export default function PrajnaaMasterCrmApp() {
       String(n.orderNumber || n.id).replace("#", "")
     );
     setReadNotifIds((prev) => new Set([...prev, ...allNums]));
+    setCrmNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     fetch("/api/crm/notifications", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "mark_all_read" }),
+      body: JSON.stringify({ action: "mark_all_read", userId: currentUser?.id }),
     }).catch(() => {});
     toast.success("All notifications marked as read!");
+  };
+
+  const handleClearNotificationHistory = () => {
+    setCrmNotifications([]);
+    fetch("/api/crm/notifications", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "clear_history", userId: currentUser?.id }),
+    }).catch(() => {});
+    toast.success("Notification history cleared!");
   };
 
 
@@ -6646,7 +7036,7 @@ export default function PrajnaaMasterCrmApp() {
       {/* ========================================================= */}
       <main className="flex-1 min-w-0 w-full flex flex-col h-screen supports-[height:100dvh]:h-[100dvh] overflow-hidden pb-14 md:pb-0 relative print:hidden">
         {/* TOP HEADER BAR (With Theme Switcher & Role Badge) */}
-        <header className={`h-[56px] md:h-[62px] px-2 sm:px-3 md:px-6 ${themeStyles.headerBg} border-b flex items-center justify-between gap-1.5 sm:gap-2 md:gap-4 shrink-0 z-30 shadow-2xs overflow-hidden`}>
+        <header className={`h-[56px] md:h-[62px] px-2 sm:px-3 md:px-6 ${themeStyles.headerBg} border-b flex items-center justify-between gap-1.5 sm:gap-2 md:gap-4 shrink-0 z-30 shadow-2xs max-w-full`}>
           <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1 overflow-hidden">
             <button
               onClick={() => setMobileMenuOpen(true)}
@@ -7069,7 +7459,9 @@ export default function PrajnaaMasterCrmApp() {
             {/* Notification Bell with Live Unread Dropdown */}
             <div ref={notificationRef} className="relative">
               <button
-                onClick={() => setShowNotificationMenu(!showNotificationMenu)}
+                type="button"
+                aria-label="Notifications"
+                onClick={() => setShowNotificationMenu((prev) => !prev)}
                 className={`relative p-2 rounded-xl transition cursor-pointer ${
                   showNotificationMenu
                     ? "bg-emerald-50 text-emerald-800"
@@ -7079,7 +7471,7 @@ export default function PrajnaaMasterCrmApp() {
               >
                 <Bell className="h-4 w-4" />
                 {totalNotificationCount > 0 && (
-                  <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-rose-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center animate-pulse">
+                  <span className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 bg-rose-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center animate-pulse">
                     {totalNotificationCount}
                   </span>
                 )}
@@ -7089,7 +7481,7 @@ export default function PrajnaaMasterCrmApp() {
               {showNotificationMenu && (
                 <div className="absolute right-0 top-11 w-[calc(100vw-1.5rem)] max-w-[400px] sm:w-[400px] bg-white rounded-2xl shadow-2xl border border-neutral-200/90 z-50 overflow-hidden text-neutral-800 divide-y divide-neutral-100 animate-in fade-in zoom-in-95 duration-150">
                   {/* Header */}
-                  <div className="px-4 py-3 bg-neutral-50/90 flex items-center justify-between">
+                  <div className="px-4 py-3 bg-neutral-50/90 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <h4 className="font-bold text-xs text-neutral-900">Notifications</h4>
                       {totalNotificationCount > 0 && (
@@ -7098,54 +7490,81 @@ export default function PrajnaaMasterCrmApp() {
                         </span>
                       )}
                     </div>
-                    {(unreadCustomerMessages.length > 0 || newWhatsAppOrderNotifications.length > 0) && (
+                    <div className="flex items-center gap-2">
                       <button
-                        onClick={handleMarkAllNotificationsRead}
-                        className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                        type="button"
+                        onClick={() => handleToggleDesktopNotifications(!(notificationPrefs.desktopEnabled && desktopPermission === "granted"))}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border transition cursor-pointer ${
+                          notificationPrefs.desktopEnabled && desktopPermission === "granted"
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                        }`}
+                        title="Toggle browser desktop notifications"
                       >
-                        Mark all as read
+                        {notificationPrefs.desktopEnabled && desktopPermission === "granted" ? "Desktop: On" : "Enable Desktop"}
                       </button>
-                    )}
-
+                      {(unreadCustomerMessages.length > 0 || newWhatsAppOrderNotifications.length > 0 || crmNotifications.some((n) => !n.read)) && (
+                        <button
+                          onClick={handleMarkAllNotificationsRead}
+                          className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                        >
+                          Mark all read
+                        </button>
+                      )}
+                      {crmNotifications.length > 0 && (
+                        <button
+                          onClick={handleClearNotificationHistory}
+                          className="text-[11px] font-semibold text-neutral-500 hover:text-rose-600 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                      {userPermissions.allowedTabs.includes("settings") && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveNav("settings");
+                            setShowNotificationMenu(false);
+                          }}
+                          title="Notification Preferences"
+                          className="p-1 rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-200/70 transition cursor-pointer"
+                        >
+                          <Settings className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Filter Tabs */}
-                  <div className="px-3 py-1.5 bg-white border-b border-neutral-100 flex items-center gap-1.5 text-[11px]">
-                    <button
-                      onClick={() => setNotificationTab("all")}
-                      className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
-                        notificationTab === "all"
-                          ? "bg-neutral-900 text-white"
-                          : "text-neutral-500 hover:bg-neutral-100"
-                      }`}
-                    >
-                      All ({totalNotificationCount})
-                    </button>
-                    <button
-                      onClick={() => setNotificationTab("chats")}
-                      className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
-                        notificationTab === "chats"
-                          ? "bg-emerald-700 text-white"
-                          : "text-neutral-500 hover:bg-neutral-100"
-                      }`}
-                    >
-                      Unread Chats ({totalUnreadChatCount})
-                    </button>
-                    <button
-                      onClick={() => setNotificationTab("orders")}
-                      className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
-                        notificationTab === "orders"
-                          ? "bg-amber-700 text-white"
-                          : "text-neutral-500 hover:bg-neutral-100"
-                      }`}
-                    >
-                      Orders & Shipping ({newWhatsAppOrderNotifications.length + pendingPaymentNotifications.length + pendingDispatchNotifications.length})
-                    </button>
+                  {/* Category Filter Tabs */}
+                  <div className="px-3 py-1.5 bg-white border-b border-neutral-100 flex items-center gap-1 text-[11px] overflow-x-auto no-scrollbar">
+                    {(
+                      [
+                        { id: "all", label: `All (${totalNotificationCount})` },
+                        { id: "messages", label: "Messages" },
+                        { id: "orders", label: "Orders" },
+                        { id: "payments", label: "Payments" },
+                        { id: "shipping", label: "Shipping" },
+                        { id: "leads", label: "Leads" },
+                        { id: "system", label: "System" },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        onClick={() => setNotificationTab(tab.id)}
+                        className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                          notificationTab === tab.id
+                            ? "bg-emerald-700 text-white"
+                            : "text-neutral-500 hover:bg-neutral-100"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
                   </div>
 
                   {/* Notifications List */}
                   <div className="max-h-[380px] overflow-y-auto divide-y divide-neutral-100/80">
-                    {totalNotificationCount === 0 ? (
+                    {totalNotificationCount === 0 && crmNotifications.length === 0 ? (
                       <div className="py-10 text-center px-4">
                         <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto mb-2" />
                         <p className="text-xs font-bold text-neutral-800">All caught up!</p>
@@ -7155,6 +7574,73 @@ export default function PrajnaaMasterCrmApp() {
                       </div>
                     ) : (
                       <>
+                        {/* Section: Live Event Notifications Feed */}
+                        {crmNotifications
+                          .filter((n) => notificationTab === "all" || (n.category || "system") === notificationTab)
+                          .slice(0, 20)
+                          .map((notif: any) => {
+                            const isUnread = !notif.read && !readNotifIds.has(notif.id) && !readNotifIds.has(notif.eventKey);
+                            const cat = notif.category || "system";
+                            const createdMs = new Date(notif.createdAt || Date.now()).getTime();
+                            const diffMin = Math.max(0, Math.floor((Date.now() - createdMs) / 60000));
+                            const relTime =
+                              isNaN(createdMs) ? "Just now" : diffMin < 1 ? "Just now" : diffMin < 60 ? `${diffMin}m ago` : diffMin < 1440 ? `${Math.floor(diffMin / 60)}h ago` : `${Math.floor(diffMin / 1440)}d ago`;
+                            return (
+                              <button
+                                key={notif.id || notif.eventKey}
+                                onClick={() => openNotificationTarget(notif)}
+                                className={`w-full text-left p-3 transition flex items-start gap-2.5 cursor-pointer ${
+                                  isUnread ? "bg-emerald-50/40 hover:bg-emerald-50/80" : "hover:bg-neutral-50 opacity-80"
+                                }`}
+                              >
+                                <div
+                                  className={`h-8 w-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                                    cat === "messages"
+                                      ? "bg-emerald-100 text-emerald-700"
+                                      : cat === "payments"
+                                      ? "bg-amber-100 text-amber-700"
+                                      : cat === "shipping"
+                                      ? "bg-sky-100 text-sky-700"
+                                      : cat === "leads"
+                                      ? "bg-indigo-100 text-indigo-700"
+                                      : cat === "system"
+                                      ? "bg-rose-100 text-rose-700"
+                                      : "bg-emerald-100 text-emerald-800"
+                                  }`}
+                                >
+                                  {cat === "messages" ? (
+                                    <MessageSquare className="h-4 w-4" />
+                                  ) : cat === "payments" ? (
+                                    <QrCode className="h-4 w-4" />
+                                  ) : cat === "shipping" ? (
+                                    <Truck className="h-4 w-4" />
+                                  ) : cat === "leads" ? (
+                                    <UserCheck className="h-4 w-4" />
+                                  ) : cat === "system" ? (
+                                    <AlertCircle className="h-4 w-4" />
+                                  ) : (
+                                    <ShoppingBag className="h-4 w-4" />
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-bold text-neutral-900 truncate flex items-center gap-1.5">
+                                      {isUnread && <span className="h-1.5 w-1.5 rounded-full bg-rose-500 shrink-0" />}
+                                      <span className="truncate">{notif.title}</span>
+                                    </span>
+                                    <span
+                                      className="text-[10px] text-neutral-400 whitespace-nowrap shrink-0"
+                                      title={notif.createdAt ? new Date(notif.createdAt).toLocaleString() : ""}
+                                    >
+                                      {relTime}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-neutral-600 line-clamp-2 mt-0.5">{notif.message}</p>
+                                </div>
+                              </button>
+                            );
+                          })}
+
                         {/* Section: New WhatsApp Order Notifications */}
                         {(notificationTab === "all" || notificationTab === "orders") &&
                           newWhatsAppOrderNotifications.length > 0 && (
@@ -7222,7 +7708,7 @@ export default function PrajnaaMasterCrmApp() {
                           )}
 
                         {/* Section: Unread WhatsApp Customer Messages */}
-                        {(notificationTab === "all" || notificationTab === "chats") &&
+                        {(notificationTab === "all" || notificationTab === "messages") &&
                           unreadCustomerMessages.length > 0 && (
                             <div>
                               <div className="px-3.5 py-1.5 bg-neutral-50/50 text-[10px] font-bold text-neutral-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -12140,6 +12626,21 @@ export default function PrajnaaMasterCrmApp() {
           <SettingsView
             currentTheme={currentTheme}
             handleLogout={handleLogout}
+            notificationPrefs={notificationPrefs}
+            desktopPermission={desktopPermission}
+            onToggleDesktopNotifications={handleToggleDesktopNotifications}
+            onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
+            onTestDesktopNotification={() =>
+              triggerDesktopNotification({
+                eventKey: `test_${Date.now()}`,
+                category: "system",
+                title: "Prajnaa Market CRM Test Alert",
+                message: "Desktop notifications are active and ready for live customer events.",
+                targetTab: "settings",
+                forceDesktop: true,
+              })
+            }
+            userRole={currentUser?.role}
           />
         )}
 
